@@ -31,6 +31,7 @@ func New(service Service, cfg config.HandlerConfig, logger *zap.Logger) http.Han
 	h := &Handler{service: service, baseURL: strings.TrimRight(cfg.BaseURL, "/"), logger: logger}
 	router := chi.NewRouter()
 	router.Post("/", h.shorten)
+	router.Post("/api/shorten", h.shortenJSON)
 	router.Get("/{id}", h.redirect)
 	router.NotFound(invalidRoute)
 	router.MethodNotAllowed(invalidRoute)
