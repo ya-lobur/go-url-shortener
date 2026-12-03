@@ -7,17 +7,10 @@ import (
 	"mime"
 	"net/http"
 
-	"github.com/ya-lobur/go-url-shortener/internal/service"
 	"go.uber.org/zap"
+
+	"github.com/ya-lobur/go-url-shortener/internal/service"
 )
-
-type shortenRequest struct {
-	URL string `json:"url"`
-}
-
-type shortenResponse struct {
-	Result string `json:"result"`
-}
 
 func (h *Handler) shortenJSON(w http.ResponseWriter, r *http.Request) {
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -26,7 +19,7 @@ func (h *Handler) shortenJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var request shortenRequest
+	var request shortenJSONRequest
 	decoder := json.NewDecoder(r.Body)
 	if err := decoder.Decode(&request); err != nil {
 		http.Error(w, "invalid request JSON", http.StatusBadRequest)
@@ -54,7 +47,7 @@ func (h *Handler) shortenJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, err := json.Marshal(shortenResponse{Result: h.baseURL + "/" + id})
+	body, err := json.Marshal(shortenJSONResponse{Result: h.baseURL + "/" + id})
 	if err != nil {
 		h.logger.Info("Failed to encode shortened URL", zap.Error(err))
 		http.Error(w, "cannot encode response", http.StatusInternalServerError)
