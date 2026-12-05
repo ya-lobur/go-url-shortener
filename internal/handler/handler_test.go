@@ -1,20 +1,123 @@
 package handler_test
 
 import (
+	"compress/gzip"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/ya-lobur/go-url-shortener/internal/config"
 	"github.com/ya-lobur/go-url-shortener/internal/handler"
+	"github.com/ya-lobur/go-url-shortener/internal/middleware"
 	"github.com/ya-lobur/go-url-shortener/internal/service"
 )
+
+func TestGzipMiddlewareHTML(t *testing.T) {
+	const html = "<html><body>Hello, Go!</body></html>"
+	const contentType = "text/html; charset=utf-8"
+	h := middleware.Gzip(zap.NewNop())(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Content-Length", strconv.Itoa(len(html)))
+		_, _ = io.WriteString(w, html)
+	}))
+
+	for _, tt := range []struct{ name, acceptEncoding, wantEncoding string }{
+		{"plain", "", ""},
+		{"gzip", "gzip", "gzip"},
+		{"gzip_disabled", "gzip;q=0", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			if tt.acceptEncoding != "" {
+				r.Header.Set("Accept-Encoding", tt.acceptEncoding)
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+
+			resp := w.Result()
+			defer resp.Body.Close()
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
+			assert.Equal(t, contentType, resp.Header.Get("Content-Type"))
+			require.Equal(t, tt.wantEncoding, resp.Header.Get("Content-Encoding"))
+			assert.Contains(t, resp.Header.Values("Vary"), "Accept-Encoding")
+			var reader io.Reader = resp.Body
+			if tt.wantEncoding == "gzip" {
+				assert.Empty(t, resp.Header.Get("Content-Length"))
+				zr, err := gzip.NewReader(resp.Body)
+				require.NoError(t, err)
+				defer zr.Close()
+				reader = zr
+			} else {
+				assert.Equal(t, strconv.Itoa(len(html)), resp.Header.Get("Content-Length"))
+			}
+			body, err := io.ReadAll(reader)
+			require.NoError(t, err)
+			assert.Equal(t, html, string(body))
+		})
+	}
+}
+
+func TestLoggingMiddleware(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		handle http.HandlerFunc
+		status int
+		body   string
+	}{
+		{"empty", func(w http.ResponseWriter, r *http.Request) {}, http.StatusOK, ""},
+		{"implicit_ok_multiple_writes", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte("Go "))
+			_, _ = w.Write([]byte("Привет"))
+		}, http.StatusOK, "Go Привет"},
+		{"explicit_status", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte("created"))
+		}, http.StatusCreated, "created"},
+		{"repeated_status", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusAccepted)
+			w.WriteHeader(http.StatusInternalServerError)
+		}, http.StatusAccepted, ""},
+		{"status_after_body", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte("ok"))
+			w.WriteHeader(http.StatusBadRequest)
+		}, http.StatusOK, "ok"},
+		{"error", func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "invalid request", http.StatusBadRequest)
+		}, http.StatusBadRequest, "invalid request\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			core, logs := observer.New(zapcore.DebugLevel)
+			recorder := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodPost, "/?check=1", nil)
+			middleware.RequestLogger(zap.New(core))(tt.handle).ServeHTTP(recorder, request)
+
+			require.Equal(t, tt.status, recorder.Code)
+			require.Equal(t, tt.body, recorder.Body.String())
+			require.Equal(t, 1, logs.Len())
+			entry := logs.All()[0]
+			require.Equal(t, zapcore.InfoLevel, entry.Level)
+			fields := entry.ContextMap()
+			assert.Equal(t, "/?check=1", fields["uri"])
+			assert.Equal(t, http.MethodPost, fields["method"])
+			assert.EqualValues(t, tt.status, fields["status"])
+			assert.EqualValues(t, len(tt.body), fields["size"])
+			duration, ok := fields["duration"].(time.Duration)
+			require.True(t, ok)
+			assert.GreaterOrEqual(t, duration, time.Duration(0))
+		})
+	}
+}
 
 type serviceStub struct {
 	err      error
@@ -56,9 +159,10 @@ func TestHandler_Shorten(t *testing.T) {
 			storage := &serviceStub{id: "abc123"}
 			request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tt.original))
 			request.Header.Set("Content-Type", tt.contentType)
+			request.Header.Set("Accept-Encoding", "gzip")
 			recorder := httptest.NewRecorder()
 
-			handler.New(storage, config.HandlerConfig{BaseURL: tt.baseURL}).ServeHTTP(recorder, request)
+			handler.New(storage, config.HandlerConfig{BaseURL: tt.baseURL}, zap.NewNop()).ServeHTTP(recorder, request)
 
 			response := recorder.Result()
 			defer response.Body.Close()
@@ -66,6 +170,7 @@ func TestHandler_Shorten(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, http.StatusCreated, response.StatusCode)
 			assert.Equal(t, "text/plain", response.Header.Get("Content-Type"))
+			assert.Empty(t, response.Header.Get("Content-Encoding"))
 			assert.Equal(t, tt.wantURL, string(body))
 			assert.Equal(t, []string{tt.original}, storage.saved)
 			assert.Empty(t, storage.lookedUp)
@@ -92,7 +197,7 @@ func TestHandler_InvalidShorten(t *testing.T) {
 			}
 			recorder := httptest.NewRecorder()
 
-			handler.New(storage, config.HandlerConfig{BaseURL: "http://localhost:8080"}).ServeHTTP(recorder, request)
+			handler.New(storage, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
 
 			assertBadRequest(t, recorder)
 			assert.Empty(t, storage.saved)
@@ -116,7 +221,7 @@ func TestHandler_BodyReadError(t *testing.T) {
 	request.Body = failingBody{}
 	recorder := httptest.NewRecorder()
 
-	handler.New(storage, config.HandlerConfig{BaseURL: "http://localhost:8080"}).ServeHTTP(recorder, request)
+	handler.New(storage, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
 
 	assertBadRequest(t, recorder)
 	assert.Empty(t, storage.saved)
@@ -140,7 +245,7 @@ func TestHandler_Redirect(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, tt.path, nil)
 			recorder := httptest.NewRecorder()
 
-			handler.New(storage, config.HandlerConfig{BaseURL: "http://localhost:8080"}).ServeHTTP(recorder, request)
+			handler.New(storage, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
 
 			response := recorder.Result()
 			defer response.Body.Close()
@@ -160,7 +265,7 @@ func TestHandler_UnknownID(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/unknown", nil)
 	recorder := httptest.NewRecorder()
 
-	handler.New(storage, config.HandlerConfig{BaseURL: "http://localhost:8080"}).ServeHTTP(recorder, request)
+	handler.New(storage, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
 
 	assertBadRequest(t, recorder)
 	assert.Equal(t, []string{"unknown"}, storage.lookedUp)
@@ -193,7 +298,7 @@ func TestHandler_InvalidRoute(t *testing.T) {
 			request.Header.Set("Content-Type", "text/plain")
 			recorder := httptest.NewRecorder()
 
-			handler.New(storage, config.HandlerConfig{BaseURL: "http://localhost:8080"}).ServeHTTP(recorder, request)
+			handler.New(storage, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
 
 			assertBadRequest(t, recorder)
 			assert.Equal(t, "invalid method or path\n", recorder.Body.String())
@@ -230,7 +335,7 @@ func TestHandler_ServiceError(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("https://example.com/"))
 			request.Header.Set("Content-Type", "text/plain")
 			recorder := httptest.NewRecorder()
-			handler.New(svc, config.HandlerConfig{BaseURL: "http://localhost:8080"}).ServeHTTP(recorder, request)
+			handler.New(svc, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
 			require.Equal(t, tt.status, recorder.Code)
 			require.Empty(t, recorder.Header().Get("Location"))
 			require.NotContains(t, recorder.Body.String(), "storage unavailable")
@@ -247,7 +352,7 @@ func TestHandler_PercentID(t *testing.T) {
 		t.Run(tt.path, func(t *testing.T) {
 			svc := &serviceStub{original: "https://example.com/", found: true}
 			recorder := httptest.NewRecorder()
-			handler.New(svc, config.HandlerConfig{BaseURL: "http://localhost:8080"}).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, tt.path, nil))
+			handler.New(svc, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, tt.path, nil))
 			require.Equal(t, http.StatusTemporaryRedirect, recorder.Code)
 			require.Equal(t, []string{tt.id}, svc.lookedUp)
 		})
