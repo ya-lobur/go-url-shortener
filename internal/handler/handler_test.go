@@ -1,10 +1,12 @@
 package handler_test
 
 import (
+	"compress/gzip"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +22,51 @@ import (
 	"github.com/ya-lobur/go-url-shortener/internal/middleware"
 	"github.com/ya-lobur/go-url-shortener/internal/service"
 )
+
+func TestGzipMiddlewareHTML(t *testing.T) {
+	const html = "<html><body>Hello, Go!</body></html>"
+	const contentType = "text/html; charset=utf-8"
+	h := middleware.Gzip(zap.NewNop())(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Content-Length", strconv.Itoa(len(html)))
+		_, _ = io.WriteString(w, html)
+	}))
+
+	for _, tt := range []struct{ name, acceptEncoding, wantEncoding string }{
+		{"plain", "", ""},
+		{"gzip", "gzip", "gzip"},
+		{"gzip_disabled", "gzip;q=0", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			if tt.acceptEncoding != "" {
+				r.Header.Set("Accept-Encoding", tt.acceptEncoding)
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+
+			resp := w.Result()
+			defer resp.Body.Close()
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
+			assert.Equal(t, contentType, resp.Header.Get("Content-Type"))
+			require.Equal(t, tt.wantEncoding, resp.Header.Get("Content-Encoding"))
+			assert.Contains(t, resp.Header.Values("Vary"), "Accept-Encoding")
+			var reader io.Reader = resp.Body
+			if tt.wantEncoding == "gzip" {
+				assert.Empty(t, resp.Header.Get("Content-Length"))
+				zr, err := gzip.NewReader(resp.Body)
+				require.NoError(t, err)
+				defer zr.Close()
+				reader = zr
+			} else {
+				assert.Equal(t, strconv.Itoa(len(html)), resp.Header.Get("Content-Length"))
+			}
+			body, err := io.ReadAll(reader)
+			require.NoError(t, err)
+			assert.Equal(t, html, string(body))
+		})
+	}
+}
 
 func TestLoggingMiddleware(t *testing.T) {
 	for _, tt := range []struct {
@@ -112,6 +159,7 @@ func TestHandler_Shorten(t *testing.T) {
 			storage := &serviceStub{id: "abc123"}
 			request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tt.original))
 			request.Header.Set("Content-Type", tt.contentType)
+			request.Header.Set("Accept-Encoding", "gzip")
 			recorder := httptest.NewRecorder()
 
 			handler.New(storage, config.HandlerConfig{BaseURL: tt.baseURL}, zap.NewNop()).ServeHTTP(recorder, request)
@@ -122,6 +170,7 @@ func TestHandler_Shorten(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, http.StatusCreated, response.StatusCode)
 			assert.Equal(t, "text/plain", response.Header.Get("Content-Type"))
+			assert.Empty(t, response.Header.Get("Content-Encoding"))
 			assert.Equal(t, tt.wantURL, string(body))
 			assert.Equal(t, []string{tt.original}, storage.saved)
 			assert.Empty(t, storage.lookedUp)

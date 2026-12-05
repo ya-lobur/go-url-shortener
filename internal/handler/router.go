@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/ya-lobur/go-url-shortener/internal/middleware"
 	"go.uber.org/zap"
 
 	"github.com/ya-lobur/go-url-shortener/internal/config"
@@ -25,6 +26,7 @@ type Handler struct {
 func New(service Service, cfg config.HandlerConfig, logger *zap.Logger) http.Handler {
 	h := &Handler{service: service, baseURL: strings.TrimRight(cfg.BaseURL, "/"), logger: logger}
 	router := chi.NewRouter()
+	router.Use(middleware.Gzip(logger))
 	router.Post("/", h.shortenPlainText)
 	router.Post("/api/shorten", h.shortenJSON)
 	router.Get("/{id}", h.redirectToOriginalURL)

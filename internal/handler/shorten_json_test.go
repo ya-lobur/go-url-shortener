@@ -1,8 +1,11 @@
 package handler_test
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -151,31 +154,123 @@ func TestHandler_ShortenJSONWriteError(t *testing.T) {
 }
 
 func TestHandler_ShortenJSONRedirect(t *testing.T) {
-	core, logs := observer.New(zapcore.InfoLevel)
-	log := zap.New(core)
-	h := middleware.RequestLogger(log)(handler.New(service.New(repository.NewMemoryStorage()), config.HandlerConfig{BaseURL: "https://short.example"}, log))
-	for _, original := range []string{"https://practicum.yandex.ru", "https://example.com/search?q=go&lang=en"} {
-		body, err := json.Marshal(map[string]string{"url": original})
-		require.NoError(t, err)
-		r := httptest.NewRequest(http.MethodPost, "/api/shorten", strings.NewReader(string(body)))
-		r.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		require.Equal(t, http.StatusCreated, w.Code)
-		var response struct {
-			Result string `json:"result"`
-		}
-		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
-		short, err := url.Parse(response.Result)
-		require.NoError(t, err)
-		assert.Equal(t, "short.example", short.Host)
-		redirect := httptest.NewRecorder()
-		h.ServeHTTP(redirect, httptest.NewRequest(http.MethodGet, short.Path, nil))
-		assert.Equal(t, http.StatusTemporaryRedirect, redirect.Code)
-		assert.Equal(t, original, redirect.Header().Get("Location"))
+	const original = "https://example.com/search?q=go&lang=en"
+	body, err := json.Marshal(map[string]string{"url": original})
+	require.NoError(t, err)
+	compressed := gzipJSON(t, body)
+
+	for _, tt := range []struct {
+		name            string
+		contentEncoding string
+		acceptEncoding  []string
+		wantEncoding    string
+	}{
+		{name: "plain"},
+		{name: "gzip_request", contentEncoding: "gzip"},
+		{name: "gzip_response", acceptEncoding: []string{"gzip"}, wantEncoding: "gzip"},
+		{name: "gzip_both_ways", contentEncoding: "GZip", acceptEncoding: []string{"br", "GZip;q=0.5"}, wantEncoding: "gzip"},
+		{name: "wildcard", acceptEncoding: []string{"br, *;q=0.5"}, wantEncoding: "gzip"},
+		{name: "gzip_disabled", acceptEncoding: []string{"*;q=1, gzip;q=0"}},
+		{name: "different_encoding", acceptEncoding: []string{"x-gzip"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			core, logs := observer.New(zapcore.InfoLevel)
+			log := zap.New(core)
+			h := middleware.RequestLogger(log)(handler.New(service.New(repository.NewMemoryStorage()), config.HandlerConfig{BaseURL: "https://short.example"}, log))
+			requestBody := body
+			if tt.contentEncoding != "" {
+				requestBody = compressed
+			}
+			r := httptest.NewRequest(http.MethodPost, "/api/shorten", bytes.NewReader(requestBody))
+			r.Header.Set("Content-Type", "application/json")
+			if tt.contentEncoding != "" {
+				r.Header.Set("Content-Encoding", tt.contentEncoding)
+			}
+			for _, line := range tt.acceptEncoding {
+				r.Header.Add("Accept-Encoding", line)
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			require.Equal(t, http.StatusCreated, w.Code)
+			require.Equal(t, tt.wantEncoding, w.Header().Get("Content-Encoding"))
+			assert.Equal(t, "application/json", w.Header().Get("Content-Type"))
+			assert.Contains(t, w.Header().Values("Vary"), "Accept-Encoding")
+			wireSize := w.Body.Len()
+			var reader io.Reader = w.Body
+			if tt.wantEncoding == "gzip" {
+				zr, err := gzip.NewReader(reader)
+				require.NoError(t, err)
+				defer zr.Close()
+				reader = zr
+			}
+			responseBody, err := io.ReadAll(reader)
+			require.NoError(t, err)
+			var response struct {
+				Result string `json:"result"`
+			}
+			require.NoError(t, json.Unmarshal(responseBody, &response))
+			short, err := url.Parse(response.Result)
+			require.NoError(t, err)
+			assert.Equal(t, "short.example", short.Host)
+			expected, err := json.Marshal(map[string]string{"result": response.Result})
+			require.NoError(t, err)
+			assert.Equal(t, expected, responseBody)
+
+			redirect := httptest.NewRecorder()
+			redirectRequest := httptest.NewRequest(http.MethodGet, short.Path, nil)
+			redirectRequest.Header.Set("Accept-Encoding", "gzip")
+			h.ServeHTTP(redirect, redirectRequest)
+			assert.Equal(t, http.StatusTemporaryRedirect, redirect.Code)
+			assert.Equal(t, original, redirect.Header().Get("Location"))
+			assert.Empty(t, redirect.Header().Get("Content-Encoding"))
+			assert.Empty(t, redirect.Body.String())
+			require.Equal(t, 2, logs.Len())
+			assert.EqualValues(t, http.StatusCreated, logs.All()[0].ContextMap()["status"])
+			assert.EqualValues(t, wireSize, logs.All()[0].ContextMap()["size"])
+		})
 	}
-	require.Equal(t, 4, logs.Len())
-	assert.EqualValues(t, http.StatusCreated, logs.All()[0].ContextMap()["status"])
+}
+
+func TestHandler_ShortenJSONInvalidContentEncoding(t *testing.T) {
+	body := []byte(`{"url":"https://example.com"}`)
+	corrupt := gzipJSON(t, body)
+	corrupt[len(corrupt)-8] ^= 1 // Invalidate the CRC32 in the gzip trailer.
+	for _, tt := range []struct {
+		name, encoding string
+		body           []byte
+		status         int
+	}{
+		{"invalid_gzip_header", "gzip", body, http.StatusBadRequest},
+		{"invalid_gzip_checksum", "gzip", corrupt, http.StatusBadRequest},
+		{"unsupported_encoding", "br", body, http.StatusUnsupportedMediaType},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			stub := &serviceStub{id: "abc123"}
+			r := httptest.NewRequest(http.MethodPost, "/api/shorten", bytes.NewReader(tt.body))
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Content-Encoding", tt.encoding)
+			r.Header.Set("Accept-Encoding", "gzip")
+			w := httptest.NewRecorder()
+			handler.New(stub, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, r)
+
+			assert.Equal(t, tt.status, w.Code)
+			assert.Empty(t, w.Header().Get("Content-Encoding"))
+			assert.Empty(t, stub.saved)
+			if tt.status == http.StatusUnsupportedMediaType {
+				assert.Equal(t, "gzip", w.Header().Get("Accept-Encoding"))
+			}
+		})
+	}
+}
+
+func gzipJSON(t *testing.T, body []byte) []byte {
+	t.Helper()
+	var compressed bytes.Buffer
+	zw := gzip.NewWriter(&compressed)
+	_, err := zw.Write(body)
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+	return compressed.Bytes()
 }
 
 func TestHandler_ShortenJSONInvalidURL(t *testing.T) {
