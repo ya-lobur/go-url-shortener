@@ -30,7 +30,10 @@ func run(cfg config.Config) error {
 	}
 	defer log.Sync()
 
-	storage := repository.NewMemoryStorage()
+	storage, err := repository.NewFileStorage(cfg.Storage.FilePath)
+	if err != nil {
+		return fmt.Errorf("initialize URL storage: %w", err)
+	}
 	router := handler.New(service.New(storage), cfg.Handler, log)
 	log.Info("Starting server", zap.String("address", cfg.HTTP.RunAddr))
 	return http.ListenAndServe(cfg.HTTP.RunAddr, middleware.RequestLogger(log)(router))

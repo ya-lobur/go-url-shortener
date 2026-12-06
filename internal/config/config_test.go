@@ -23,6 +23,7 @@ func TestParse(t *testing.T) {
 			want: config.Config{
 				HTTP:    config.HTTPConfig{RunAddr: "localhost:8080"},
 				Handler: config.HandlerConfig{BaseURL: "http://localhost:8080"},
+				Storage: config.StorageConfig{FilePath: "shortener-storage.json"},
 			},
 		},
 		{
@@ -31,6 +32,7 @@ func TestParse(t *testing.T) {
 			want: config.Config{
 				HTTP:    config.HTTPConfig{RunAddr: "localhost:8081"},
 				Handler: config.HandlerConfig{BaseURL: "http://localhost:8080"},
+				Storage: config.StorageConfig{FilePath: "shortener-storage.json"},
 			},
 		},
 		{
@@ -39,6 +41,7 @@ func TestParse(t *testing.T) {
 			want: config.Config{
 				HTTP:    config.HTTPConfig{RunAddr: "localhost:8080"},
 				Handler: config.HandlerConfig{BaseURL: "https://flags.example"},
+				Storage: config.StorageConfig{FilePath: "shortener-storage.json"},
 			},
 		},
 		{
@@ -47,6 +50,7 @@ func TestParse(t *testing.T) {
 			want: config.Config{
 				HTTP:    config.HTTPConfig{RunAddr: "localhost:8081"},
 				Handler: config.HandlerConfig{BaseURL: "https://flags.example"},
+				Storage: config.StorageConfig{FilePath: "shortener-storage.json"},
 			},
 		},
 		{
@@ -55,6 +59,7 @@ func TestParse(t *testing.T) {
 			want: config.Config{
 				HTTP:    config.HTTPConfig{RunAddr: "localhost:8082"},
 				Handler: config.HandlerConfig{BaseURL: "http://localhost:8080"},
+				Storage: config.StorageConfig{FilePath: "shortener-storage.json"},
 			},
 		},
 		{
@@ -63,6 +68,7 @@ func TestParse(t *testing.T) {
 			want: config.Config{
 				HTTP:    config.HTTPConfig{RunAddr: "localhost:8080"},
 				Handler: config.HandlerConfig{BaseURL: "https://env.example"},
+				Storage: config.StorageConfig{FilePath: "shortener-storage.json"},
 			},
 		},
 		{
@@ -71,6 +77,7 @@ func TestParse(t *testing.T) {
 			want: config.Config{
 				HTTP:    config.HTTPConfig{RunAddr: "localhost:8082"},
 				Handler: config.HandlerConfig{BaseURL: "https://env.example"},
+				Storage: config.StorageConfig{FilePath: "shortener-storage.json"},
 			},
 		},
 		{
@@ -80,6 +87,7 @@ func TestParse(t *testing.T) {
 			want: config.Config{
 				HTTP:    config.HTTPConfig{RunAddr: "localhost:8082"},
 				Handler: config.HandlerConfig{BaseURL: "https://env.example"},
+				Storage: config.StorageConfig{FilePath: "shortener-storage.json"},
 			},
 		},
 		{
@@ -89,6 +97,7 @@ func TestParse(t *testing.T) {
 			want: config.Config{
 				HTTP:    config.HTTPConfig{RunAddr: "localhost:8082"},
 				Handler: config.HandlerConfig{BaseURL: "https://flags.example"},
+				Storage: config.StorageConfig{FilePath: "shortener-storage.json"},
 			},
 		},
 		{
@@ -98,6 +107,7 @@ func TestParse(t *testing.T) {
 			want: config.Config{
 				HTTP:    config.HTTPConfig{RunAddr: "localhost:8081"},
 				Handler: config.HandlerConfig{BaseURL: "https://env.example"},
+				Storage: config.StorageConfig{FilePath: "shortener-storage.json"},
 			},
 		},
 		{
@@ -107,11 +117,41 @@ func TestParse(t *testing.T) {
 			want: config.Config{
 				HTTP:    config.HTTPConfig{RunAddr: "localhost:8081"},
 				Handler: config.HandlerConfig{BaseURL: "https://flags.example"},
+				Storage: config.StorageConfig{FilePath: "shortener-storage.json"},
 			},
 		},
 		{
 			name: "empty_environment_keeps_defaults",
 			env:  map[string]string{"SERVER_ADDRESS": "", "BASE_URL": ""},
+			want: config.Config{
+				HTTP:    config.HTTPConfig{RunAddr: "localhost:8080"},
+				Handler: config.HandlerConfig{BaseURL: "http://localhost:8080"},
+				Storage: config.StorageConfig{FilePath: "shortener-storage.json"},
+			},
+		},
+		{
+			name: "file_storage_flag",
+			args: []string{"-f", "flags.json"},
+			want: config.Config{
+				HTTP:    config.HTTPConfig{RunAddr: "localhost:8080"},
+				Handler: config.HandlerConfig{BaseURL: "http://localhost:8080"},
+				Storage: config.StorageConfig{FilePath: "flags.json"},
+			},
+		},
+		{
+			name: "file_storage_environment_overrides_flag",
+			args: []string{"-f", "flags.json", "-a", "localhost:8081"},
+			env:  map[string]string{"FILE_STORAGE_PATH": "env.json"},
+			want: config.Config{
+				HTTP:    config.HTTPConfig{RunAddr: "localhost:8081"},
+				Handler: config.HandlerConfig{BaseURL: "http://localhost:8080"},
+				Storage: config.StorageConfig{FilePath: "env.json"},
+			},
+		},
+		{
+			name: "empty_file_storage_environment_overrides_flag",
+			args: []string{"-f", "flags.json"},
+			env:  map[string]string{"FILE_STORAGE_PATH": ""},
 			want: config.Config{
 				HTTP:    config.HTTPConfig{RunAddr: "localhost:8080"},
 				Handler: config.HandlerConfig{BaseURL: "http://localhost:8080"},
@@ -122,7 +162,7 @@ func TestParse(t *testing.T) {
 	// These subtests change process-wide state and must run sequentially.
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			for _, name := range []string{"SERVER_ADDRESS", "BASE_URL"} {
+			for _, name := range []string{"SERVER_ADDRESS", "BASE_URL", "FILE_STORAGE_PATH"} {
 				// Register restoration before removing the variable entirely.
 				t.Setenv(name, "")
 				require.NoError(t, os.Unsetenv(name))

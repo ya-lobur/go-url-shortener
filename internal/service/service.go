@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 )
 
 var ErrInvalidURL = errors.New("invalid URL")
@@ -46,6 +47,9 @@ func randomID() (string, error) {
 }
 
 func (s *Service) Shorten(originalURL string) (string, error) {
+	if !utf8.ValidString(originalURL) {
+		return "", ErrInvalidURL
+	}
 	parsed, err := url.ParseRequestURI(originalURL)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || strings.ContainsAny(originalURL, " \t\r\n") {
 		return "", ErrInvalidURL

@@ -35,6 +35,19 @@ func TestShortenInvalidURL(t *testing.T) {
 	}
 }
 
+func TestShortenRequiresValidUTF8(t *testing.T) {
+	s := service.New(repository.NewMemoryStorage())
+	_, err := s.Shorten("https://example.com/\xff")
+	require.ErrorIs(t, err, service.ErrInvalidURL)
+
+	const encodedURL = "https://example.com/%FF"
+	id, err := s.Shorten(encodedURL)
+	require.NoError(t, err)
+	original, found := s.Resolve(id)
+	require.True(t, found)
+	require.Equal(t, encodedURL, original)
+}
+
 func TestShortenStorageError(t *testing.T) {
 	failure := errors.New("write failed")
 	_, err := service.New(failedStorage{failure}).Shorten("https://example.com/")
