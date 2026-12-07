@@ -24,6 +24,10 @@ func main() {
 }
 
 func run(cfg config.Config) error {
+	if err := cfg.Validate(); err != nil {
+		return fmt.Errorf("invalid configuration: %w", err)
+	}
+
 	log, err := logger.New()
 	if err != nil {
 		return fmt.Errorf("initialize logger: %w", err)

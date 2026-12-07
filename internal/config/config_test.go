@@ -111,21 +111,17 @@ func TestParse(t *testing.T) {
 			},
 		},
 		{
-			name: "empty_environment_keeps_flags",
+			name: "empty_environment_overrides_flags",
 			args: []string{"-a", "localhost:8081", "-b", "https://flags.example"},
 			env:  map[string]string{"SERVER_ADDRESS": "", "BASE_URL": ""},
 			want: config.Config{
-				HTTP:    config.HTTPConfig{RunAddr: "localhost:8081"},
-				Handler: config.HandlerConfig{BaseURL: "https://flags.example"},
 				Storage: config.StorageConfig{FilePath: "shortener-storage.json"},
 			},
 		},
 		{
-			name: "empty_environment_keeps_defaults",
+			name: "empty_environment_overrides_defaults",
 			env:  map[string]string{"SERVER_ADDRESS": "", "BASE_URL": ""},
 			want: config.Config{
-				HTTP:    config.HTTPConfig{RunAddr: "localhost:8080"},
-				Handler: config.HandlerConfig{BaseURL: "http://localhost:8080"},
 				Storage: config.StorageConfig{FilePath: "shortener-storage.json"},
 			},
 		},
@@ -179,6 +175,30 @@ func TestParse(t *testing.T) {
 			flag.CommandLine = flag.NewFlagSet("shortener", flag.ExitOnError)
 
 			assert.Equal(t, tt.want, config.Parse())
+		})
+	}
+}
+
+func TestValidate(t *testing.T) {
+	for _, tt := range []struct {
+		name, runAddr, baseURL, wantError string
+	}{
+		{"valid", ":8080", "https://short.example/links/", ""},
+		{"empty_address", "", "https://short.example", "SERVER_ADDRESS"},
+		{"blank_address", " \t", "https://short.example", "SERVER_ADDRESS"},
+		{"empty_base_url", ":8080", "", "BASE_URL"},
+		{"blank_base_url", ":8080", " \t", "BASE_URL"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := config.Config{
+				HTTP:    config.HTTPConfig{RunAddr: tt.runAddr},
+				Handler: config.HandlerConfig{BaseURL: tt.baseURL},
+			}
+			if tt.wantError == "" {
+				require.NoError(t, cfg.Validate())
+				return
+			}
+			require.ErrorContains(t, cfg.Validate(), tt.wantError)
 		})
 	}
 }

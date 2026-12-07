@@ -1,8 +1,10 @@
 package config
 
 import (
+	"errors"
 	"flag"
 	"os"
+	"strings"
 )
 
 // Config contains the application settings.
@@ -24,10 +26,10 @@ func Parse() Config {
 	flag.StringVar(&cfg.Storage.FilePath, "f", "shortener-storage.json", "path to the JSON file with shortened links")
 	flag.Parse()
 
-	if runAddr := os.Getenv("SERVER_ADDRESS"); runAddr != "" {
+	if runAddr, ok := os.LookupEnv("SERVER_ADDRESS"); ok {
 		cfg.HTTP.RunAddr = runAddr
 	}
-	if baseURL := os.Getenv("BASE_URL"); baseURL != "" {
+	if baseURL, ok := os.LookupEnv("BASE_URL"); ok {
 		cfg.Handler.BaseURL = baseURL
 	}
 	if path, ok := os.LookupEnv("FILE_STORAGE_PATH"); ok {
@@ -35,4 +37,15 @@ func Parse() Config {
 	}
 
 	return cfg
+}
+
+// Validate checks the required settings after all overrides are applied.
+func (cfg Config) Validate() error {
+	if strings.TrimSpace(cfg.HTTP.RunAddr) == "" {
+		return errors.New("SERVER_ADDRESS (-a) requires a non-empty value")
+	}
+	if strings.TrimSpace(cfg.Handler.BaseURL) == "" {
+		return errors.New("BASE_URL (-b) requires a non-empty value")
+	}
+	return nil
 }
