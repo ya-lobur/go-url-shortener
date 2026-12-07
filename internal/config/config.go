@@ -1,21 +1,51 @@
 package config
 
-import "flag"
+import (
+	"errors"
+	"flag"
+	"os"
+	"strings"
+)
 
 // Config contains the application settings.
 type Config struct {
 	HTTP    HTTPConfig
 	Handler HandlerConfig
+	Storage StorageConfig
 }
 
 type HTTPConfig struct{ RunAddr string }
 type HandlerConfig struct{ BaseURL string }
+type StorageConfig struct{ FilePath string }
 
-// ParseFlags reads the application settings from command-line flags.
-func ParseFlags() Config {
+// Parse reads command-line flags and applies environment overrides.
+func Parse() Config {
 	var cfg Config
 	flag.StringVar(&cfg.HTTP.RunAddr, "a", "localhost:8080", "address and port to run server")
 	flag.StringVar(&cfg.Handler.BaseURL, "b", "http://localhost:8080", "base URL for shortened links")
+	flag.StringVar(&cfg.Storage.FilePath, "f", "shortener-storage.json", "path to the JSON file with shortened links")
 	flag.Parse()
+
+	if runAddr, ok := os.LookupEnv("SERVER_ADDRESS"); ok {
+		cfg.HTTP.RunAddr = runAddr
+	}
+	if baseURL, ok := os.LookupEnv("BASE_URL"); ok {
+		cfg.Handler.BaseURL = baseURL
+	}
+	if path, ok := os.LookupEnv("FILE_STORAGE_PATH"); ok {
+		cfg.Storage.FilePath = path
+	}
+
 	return cfg
+}
+
+// Validate checks the required settings after all overrides are applied.
+func (cfg Config) Validate() error {
+	if strings.TrimSpace(cfg.HTTP.RunAddr) == "" {
+		return errors.New("SERVER_ADDRESS (-a) requires a non-empty value")
+	}
+	if strings.TrimSpace(cfg.Handler.BaseURL) == "" {
+		return errors.New("BASE_URL (-b) requires a non-empty value")
+	}
+	return nil
 }
