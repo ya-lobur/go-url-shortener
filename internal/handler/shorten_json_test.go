@@ -101,6 +101,64 @@ func TestHandler_ShortenJSONBodyReadError(t *testing.T) {
 	assert.Empty(t, stub.saved)
 }
 
+func TestHandler_RequestBodyLimit(t *testing.T) {
+	const limit = 1 << 20
+	const originalURL = "https://example.com/"
+	const jsonBody = `{"url":"` + originalURL + `"}`
+	const invalidJSONBody = `{"url":!`
+	for _, route := range []struct {
+		name, method, path, contentType, prefix, padding string
+		atLimitStatus                                    int
+	}{
+		{"plain_text", http.MethodPost, "/", "text/plain", originalURL, "a", http.StatusCreated},
+		{"json_with_trailing_whitespace", http.MethodPost, "/api/shorten", "application/json", jsonBody, " ", http.StatusCreated},
+		{"malformed_json", http.MethodPost, "/api/shorten", "application/json", invalidJSONBody, " ", http.StatusBadRequest},
+		{"redirect", http.MethodGet, "/abc123", "", "", "a", http.StatusTemporaryRedirect},
+	} {
+		for _, size := range []struct {
+			name   string
+			bytes  int
+			status int
+		}{
+			{"at_limit", limit, route.atLimitStatus},
+			{"over_limit", limit + 1, http.StatusRequestEntityTooLarge},
+		} {
+			body := []byte(route.prefix + strings.Repeat(route.padding, size.bytes-len(route.prefix)))
+			for _, encoding := range []string{"identity", "gzip"} {
+				t.Run(route.name+"/"+size.name+"/"+encoding, func(t *testing.T) {
+					var reader io.Reader = bytes.NewReader(body)
+					if encoding == "gzip" {
+						reader = bytes.NewReader(gzipBody(t, body))
+					} else {
+						reader = io.NopCloser(reader) // Exercise requests with unknown Content-Length.
+					}
+					r := httptest.NewRequest(route.method, route.path, reader)
+					r.Header.Set("Content-Type", route.contentType)
+					if encoding == "gzip" {
+						r.Header.Set("Content-Encoding", encoding)
+					}
+					w := httptest.NewRecorder()
+					stub := &serviceStub{id: "abc123", original: originalURL, found: true}
+					handler.New(stub, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, r)
+
+					assert.Equal(t, size.status, w.Code)
+					if size.status == http.StatusCreated {
+						assert.Len(t, stub.saved, 1)
+					} else {
+						assert.Empty(t, stub.saved)
+					}
+					if size.status == http.StatusTemporaryRedirect {
+						assert.Equal(t, originalURL, w.Header().Get("Location"))
+						assert.Equal(t, []string{"abc123"}, stub.lookedUp)
+					} else {
+						assert.Empty(t, stub.lookedUp)
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestHandler_ShortenJSONServiceError(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
@@ -157,7 +215,7 @@ func TestHandler_ShortenJSONRedirect(t *testing.T) {
 	const original = "https://example.com/search?q=go&lang=en"
 	body, err := json.Marshal(map[string]string{"url": original})
 	require.NoError(t, err)
-	compressed := gzipJSON(t, body)
+	compressed := gzipBody(t, body)
 
 	for _, tt := range []struct {
 		name            string
@@ -233,7 +291,7 @@ func TestHandler_ShortenJSONRedirect(t *testing.T) {
 
 func TestHandler_ShortenJSONInvalidContentEncoding(t *testing.T) {
 	body := []byte(`{"url":"https://example.com"}`)
-	corrupt := gzipJSON(t, body)
+	corrupt := gzipBody(t, body)
 	corrupt[len(corrupt)-8] ^= 1 // Invalidate the CRC32 in the gzip trailer.
 	for _, tt := range []struct {
 		name, encoding string
@@ -263,7 +321,7 @@ func TestHandler_ShortenJSONInvalidContentEncoding(t *testing.T) {
 	}
 }
 
-func gzipJSON(t *testing.T, body []byte) []byte {
+func gzipBody(t *testing.T, body []byte) []byte {
 	t.Helper()
 	var compressed bytes.Buffer
 	zw := gzip.NewWriter(&compressed)

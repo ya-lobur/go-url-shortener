@@ -45,7 +45,7 @@ func Gzip(logger *zap.Logger) func(http.Handler) http.Handler {
 			defer func() {
 				if writer.compressor != nil {
 					if err := writer.compressor.Close(); err != nil {
-						logger.Error("Failed to finish gzip response", zap.Error(err))
+						logger.Info("Failed to finish gzip response", zap.Error(err))
 					}
 				}
 			}()

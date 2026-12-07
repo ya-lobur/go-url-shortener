@@ -11,6 +11,8 @@ import (
 	"github.com/ya-lobur/go-url-shortener/internal/config"
 )
 
+const maxRequestBodyBytes = 1 << 20 // 1 MiB after request decompression.
+
 // Service provides URL shortening and resolution for the HTTP handlers.
 type Service interface {
 	Shorten(string) (string, error)
@@ -27,6 +29,7 @@ func New(service Service, cfg config.HandlerConfig, logger *zap.Logger) http.Han
 	h := &Handler{service: service, baseURL: strings.TrimRight(cfg.BaseURL, "/"), logger: logger}
 	router := chi.NewRouter()
 	router.Use(middleware.Gzip(logger))
+	router.Use(middleware.LimitRequestBody(maxRequestBodyBytes))
 	router.Post("/", h.shortenPlainText)
 	router.Post("/api/shorten", h.shortenJSON)
 	router.Get("/{id}", h.redirectToOriginalURL)
