@@ -21,17 +21,19 @@ type Service interface {
 
 type Handler struct {
 	service Service
+	pinger  DatabasePinger
 	baseURL string
 	logger  *zap.Logger
 }
 
-func New(service Service, cfg config.HandlerConfig, logger *zap.Logger) http.Handler {
-	h := &Handler{service: service, baseURL: strings.TrimRight(cfg.BaseURL, "/"), logger: logger}
+func New(service Service, pinger DatabasePinger, cfg config.HandlerConfig, logger *zap.Logger) http.Handler {
+	h := &Handler{service: service, pinger: pinger, baseURL: strings.TrimRight(cfg.BaseURL, "/"), logger: logger}
 	router := chi.NewRouter()
 	router.Use(middleware.Gzip(logger))
 	router.Use(middleware.LimitRequestBody(maxRequestBodyBytes))
 	router.Post("/", h.shortenPlainText)
 	router.Post("/api/shorten", h.shortenJSON)
+	router.Get("/ping", h.ping)
 	router.Get("/{id}", h.redirectToOriginalURL)
 	router.NotFound(writeInvalidRoute)
 	router.MethodNotAllowed(writeInvalidRoute)
