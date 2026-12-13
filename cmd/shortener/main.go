@@ -1,10 +1,12 @@
 package main
 
 import (
+	"database/sql"
 	"fmt"
 	"net/http"
 	"os"
 
+	_ "github.com/jackc/pgx/v5/stdlib"
 	"go.uber.org/zap"
 
 	"github.com/ya-lobur/go-url-shortener/internal/config"
@@ -38,7 +40,19 @@ func run(cfg config.Config) error {
 	if err != nil {
 		return fmt.Errorf("initialize URL storage: %w", err)
 	}
-	router := handler.New(service.New(storage), cfg.Handler, log)
+
+	var pinger handler.DatabasePinger
+	if cfg.Database.DSN != "" {
+		db, err := sql.Open("pgx", cfg.Database.DSN)
+		if err != nil {
+			// A driver configuration error may contain credentials from the DSN.
+			return fmt.Errorf("initialize PostgreSQL pool: check DATABASE_DSN or -d")
+		}
+		defer db.Close()
+		pinger = db
+	}
+
+	router := handler.New(service.New(storage), pinger, cfg.Handler, log)
 	log.Info("Starting server", zap.String("address", cfg.HTTP.RunAddr))
 	return http.ListenAndServe(cfg.HTTP.RunAddr, middleware.RequestLogger(log)(router))
 }

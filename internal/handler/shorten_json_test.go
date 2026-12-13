@@ -39,7 +39,7 @@ func TestHandler_ShortenJSON(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPost, "/api/shorten", strings.NewReader(tt.body))
 			r.Header.Set("Content-Type", tt.contentType)
 			w := httptest.NewRecorder()
-			handler.New(stub, config.HandlerConfig{BaseURL: tt.baseURL}, zap.NewNop()).ServeHTTP(w, r)
+			handler.New(stub, nil, config.HandlerConfig{BaseURL: tt.baseURL}, zap.NewNop()).ServeHTTP(w, r)
 
 			require.Equal(t, http.StatusCreated, w.Code)
 			assert.Equal(t, "application/json", w.Header().Get("Content-Type"))
@@ -69,7 +69,7 @@ func TestHandler_InvalidShortenJSON(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPost, "/api/shorten", strings.NewReader(tt.body))
 			r.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
-			handler.New(stub, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, r)
+			handler.New(stub, nil, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, r)
 			assertBadRequest(t, w)
 			assert.Empty(t, stub.saved)
 		})
@@ -83,7 +83,7 @@ func TestHandler_ShortenJSONContentType(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPost, "/api/shorten", strings.NewReader(`{"url":"https://example.com"}`))
 			r.Header.Set("Content-Type", contentType)
 			w := httptest.NewRecorder()
-			handler.New(stub, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, r)
+			handler.New(stub, nil, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, r)
 			assertBadRequest(t, w)
 			assert.Empty(t, stub.saved)
 		})
@@ -96,7 +96,7 @@ func TestHandler_ShortenJSONBodyReadError(t *testing.T) {
 	r.Header.Set("Content-Type", "application/json")
 	r.Body = failingBody{}
 	w := httptest.NewRecorder()
-	handler.New(stub, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, r)
+	handler.New(stub, nil, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, r)
 	assertBadRequest(t, w)
 	assert.Empty(t, stub.saved)
 }
@@ -139,7 +139,7 @@ func TestHandler_RequestBodyLimit(t *testing.T) {
 					}
 					w := httptest.NewRecorder()
 					stub := &serviceStub{id: "abc123", original: originalURL, found: true}
-					handler.New(stub, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, r)
+					handler.New(stub, nil, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, r)
 
 					assert.Equal(t, size.status, w.Code)
 					if size.status == http.StatusCreated {
@@ -175,7 +175,7 @@ func TestHandler_ShortenJSONServiceError(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPost, "/api/shorten", strings.NewReader(`{"url":"invalid"}`))
 			r.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
-			handler.New(stub, config.HandlerConfig{}, zap.New(core)).ServeHTTP(w, r)
+			handler.New(stub, nil, config.HandlerConfig{}, zap.New(core)).ServeHTTP(w, r)
 			assert.Equal(t, tt.status, w.Code)
 			assert.Equal(t, []string{"invalid"}, stub.saved)
 			require.Equal(t, tt.logCount, logs.Len())
@@ -205,7 +205,7 @@ func TestHandler_ShortenJSONWriteError(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/api/shorten", strings.NewReader(`{"url":"https://example.com"}`))
 	r.Header.Set("Content-Type", "application/json")
 	w := &jsonFailingWriter{ResponseRecorder: httptest.NewRecorder()}
-	handler.New(&serviceStub{id: "abc123"}, config.HandlerConfig{}, zap.New(core)).ServeHTTP(w, r)
+	handler.New(&serviceStub{id: "abc123"}, nil, config.HandlerConfig{}, zap.New(core)).ServeHTTP(w, r)
 	assert.Equal(t, []int{http.StatusCreated}, w.statuses)
 	require.Equal(t, 1, logs.Len())
 	assert.Equal(t, "response write failure", logs.All()[0].ContextMap()["error"])
@@ -234,7 +234,7 @@ func TestHandler_ShortenJSONRedirect(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			core, logs := observer.New(zapcore.InfoLevel)
 			log := zap.New(core)
-			h := middleware.RequestLogger(log)(handler.New(service.New(repository.NewMemoryStorage()), config.HandlerConfig{BaseURL: "https://short.example"}, log))
+			h := middleware.RequestLogger(log)(handler.New(service.New(repository.NewMemoryStorage()), nil, config.HandlerConfig{BaseURL: "https://short.example"}, log))
 			requestBody := body
 			if tt.contentEncoding != "" {
 				requestBody = compressed
@@ -309,7 +309,7 @@ func TestHandler_ShortenJSONInvalidContentEncoding(t *testing.T) {
 			r.Header.Set("Content-Encoding", tt.encoding)
 			r.Header.Set("Accept-Encoding", "gzip")
 			w := httptest.NewRecorder()
-			handler.New(stub, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, r)
+			handler.New(stub, nil, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, r)
 
 			assert.Equal(t, tt.status, w.Code)
 			assert.Empty(t, w.Header().Get("Content-Encoding"))
@@ -332,7 +332,7 @@ func gzipBody(t *testing.T, body []byte) []byte {
 }
 
 func TestHandler_ShortenJSONInvalidURL(t *testing.T) {
-	h := handler.New(service.New(repository.NewMemoryStorage()), config.HandlerConfig{}, zap.NewNop())
+	h := handler.New(service.New(repository.NewMemoryStorage()), nil, config.HandlerConfig{}, zap.NewNop())
 	r := httptest.NewRequest(http.MethodPost, "/api/shorten", strings.NewReader(`{"url":"invalid"}`))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -345,7 +345,7 @@ func TestHandler_ShortenJSONInvalidMethod(t *testing.T) {
 		t.Run(method, func(t *testing.T) {
 			stub := &serviceStub{}
 			w := httptest.NewRecorder()
-			handler.New(stub, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, httptest.NewRequest(method, "/api/shorten", nil))
+			handler.New(stub, nil, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, httptest.NewRequest(method, "/api/shorten", nil))
 			assertBadRequest(t, w)
 			assert.Empty(t, stub.saved)
 		})

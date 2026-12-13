@@ -162,7 +162,7 @@ func TestHandler_Shorten(t *testing.T) {
 			request.Header.Set("Accept-Encoding", "gzip")
 			recorder := httptest.NewRecorder()
 
-			handler.New(storage, config.HandlerConfig{BaseURL: tt.baseURL}, zap.NewNop()).ServeHTTP(recorder, request)
+			handler.New(storage, nil, config.HandlerConfig{BaseURL: tt.baseURL}, zap.NewNop()).ServeHTTP(recorder, request)
 
 			response := recorder.Result()
 			defer response.Body.Close()
@@ -197,7 +197,7 @@ func TestHandler_InvalidShorten(t *testing.T) {
 			}
 			recorder := httptest.NewRecorder()
 
-			handler.New(storage, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
+			handler.New(storage, nil, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
 
 			assertBadRequest(t, recorder)
 			assert.Empty(t, storage.saved)
@@ -221,7 +221,7 @@ func TestHandler_BodyReadError(t *testing.T) {
 	request.Body = failingBody{}
 	recorder := httptest.NewRecorder()
 
-	handler.New(storage, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
+	handler.New(storage, nil, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
 
 	assertBadRequest(t, recorder)
 	assert.Empty(t, storage.saved)
@@ -245,7 +245,7 @@ func TestHandler_Redirect(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, tt.path, nil)
 			recorder := httptest.NewRecorder()
 
-			handler.New(storage, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
+			handler.New(storage, nil, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
 
 			response := recorder.Result()
 			defer response.Body.Close()
@@ -265,7 +265,7 @@ func TestHandler_UnknownID(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/unknown", nil)
 	recorder := httptest.NewRecorder()
 
-	handler.New(storage, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
+	handler.New(storage, nil, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
 
 	assertBadRequest(t, recorder)
 	assert.Equal(t, []string{"unknown"}, storage.lookedUp)
@@ -298,7 +298,7 @@ func TestHandler_InvalidRoute(t *testing.T) {
 			request.Header.Set("Content-Type", "text/plain")
 			recorder := httptest.NewRecorder()
 
-			handler.New(storage, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
+			handler.New(storage, nil, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
 
 			assertBadRequest(t, recorder)
 			assert.Equal(t, "invalid method or path\n", recorder.Body.String())
@@ -335,7 +335,7 @@ func TestHandler_ServiceError(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("https://example.com/"))
 			request.Header.Set("Content-Type", "text/plain")
 			recorder := httptest.NewRecorder()
-			handler.New(svc, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
+			handler.New(svc, nil, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
 			require.Equal(t, tt.status, recorder.Code)
 			require.Empty(t, recorder.Header().Get("Location"))
 			require.NotContains(t, recorder.Body.String(), "storage unavailable")
@@ -352,7 +352,7 @@ func TestHandler_PercentID(t *testing.T) {
 		t.Run(tt.path, func(t *testing.T) {
 			svc := &serviceStub{original: "https://example.com/", found: true}
 			recorder := httptest.NewRecorder()
-			handler.New(svc, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, tt.path, nil))
+			handler.New(svc, nil, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, tt.path, nil))
 			require.Equal(t, http.StatusTemporaryRedirect, recorder.Code)
 			require.Equal(t, []string{tt.id}, svc.lookedUp)
 		})
