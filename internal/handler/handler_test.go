@@ -2,6 +2,7 @@ package handler_test
 
 import (
 	"compress/gzip"
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -128,14 +129,14 @@ type serviceStub struct {
 	lookedUp []string
 }
 
-func (s *serviceStub) Shorten(original string) (string, error) {
+func (s *serviceStub) Shorten(_ context.Context, original string) (string, error) {
 	s.saved = append(s.saved, original)
 	return s.id, s.err
 }
 
-func (s *serviceStub) Resolve(id string) (string, bool) {
+func (s *serviceStub) Resolve(_ context.Context, id string) (string, bool, error) {
 	s.lookedUp = append(s.lookedUp, id)
-	return s.original, s.found
+	return s.original, s.found, s.err
 }
 
 func TestHandler_Shorten(t *testing.T) {
@@ -270,6 +271,18 @@ func TestHandler_UnknownID(t *testing.T) {
 	assertBadRequest(t, recorder)
 	assert.Equal(t, []string{"unknown"}, storage.lookedUp)
 	assert.Empty(t, storage.saved)
+}
+
+func TestHandler_ResolveStorageError(t *testing.T) {
+	svc := &serviceStub{err: errors.New("database is unavailable")}
+	request := httptest.NewRequest(http.MethodGet, "/abc123", nil)
+	recorder := httptest.NewRecorder()
+
+	handler.New(svc, nil, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
+
+	assert.Equal(t, http.StatusInternalServerError, recorder.Code)
+	assert.Empty(t, recorder.Header().Get("Location"))
+	assert.Equal(t, "cannot resolve URL\n", recorder.Body.String())
 }
 
 func TestHandler_InvalidRoute(t *testing.T) {

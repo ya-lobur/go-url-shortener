@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -15,8 +16,8 @@ const maxRequestBodyBytes = 1 << 20 // 1 MiB after request decompression.
 
 // Service provides URL shortening and resolution for the HTTP handlers.
 type Service interface {
-	Shorten(string) (string, error)
-	Resolve(string) (string, bool)
+	Shorten(ctx context.Context, originalURL string) (string, error)
+	Resolve(ctx context.Context, id string) (string, bool, error)
 }
 
 type Handler struct {
