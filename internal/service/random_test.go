@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -11,7 +12,7 @@ import (
 func TestRandomIDFormat(t *testing.T) {
 	s := New(repository.NewMemoryStorage())
 	for i := 0; i < 100; i++ {
-		id, err := s.Shorten("https://example.com/")
+		id, err := s.Shorten(t.Context(), "https://example.com/")
 		require.NoError(t, err)
 		require.Regexp(t, `^[0-9a-zA-Z]{8}$`, id)
 	}
@@ -19,7 +20,7 @@ func TestRandomIDFormat(t *testing.T) {
 
 func TestCollisionRetry(t *testing.T) {
 	storage := repository.NewMemoryStorage()
-	saved, err := storage.Save("occupied", "https://first.example/")
+	saved, err := storage.Save(t.Context(), "occupied", "https://first.example/")
 	require.NoError(t, err)
 	require.True(t, saved)
 	s := New(storage)
@@ -31,26 +32,28 @@ func TestCollisionRetry(t *testing.T) {
 		}
 		return "available", nil
 	}
-	id, err := s.Shorten("https://second.example/")
+	id, err := s.Shorten(t.Context(), "https://second.example/")
 	require.NoError(t, err)
 	require.Equal(t, "available", id)
 	require.Equal(t, 2, calls)
-	original, found := s.Resolve("occupied")
+	original, found, err := s.Resolve(t.Context(), "occupied")
+	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, "https://first.example/", original)
-	original, found = s.Resolve(id)
+	original, found, err = s.Resolve(t.Context(), id)
+	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, "https://second.example/", original)
 }
 
 func TestCollisionLimit(t *testing.T) {
 	storage := repository.NewMemoryStorage()
-	_, err := storage.Save("occupied", "https://first.example/")
+	_, err := storage.Save(t.Context(), "occupied", "https://first.example/")
 	require.NoError(t, err)
 	s := New(storage)
 	calls := 0
 	s.generateID = func() (string, error) { calls++; return "occupied", nil }
-	id, err := s.Shorten("https://second.example/")
+	id, err := s.Shorten(t.Context(), "https://second.example/")
 	require.Error(t, err)
 	require.Empty(t, id)
 	require.Equal(t, 10, calls)
@@ -61,8 +64,14 @@ type countingStorage struct {
 	err   error
 }
 
-func (s *countingStorage) Save(string, string) (bool, error) { s.calls++; return false, s.err }
-func (s *countingStorage) Get(string) (string, bool)         { return "", false }
+func (s *countingStorage) Save(context.Context, string, string) (bool, error) {
+	s.calls++
+	return false, s.err
+}
+
+func (s *countingStorage) Get(context.Context, string) (string, bool, error) {
+	return "", false, nil
+}
 
 func TestGeneratorFailure(t *testing.T) {
 	storage := &countingStorage{}
@@ -70,7 +79,7 @@ func TestGeneratorFailure(t *testing.T) {
 	failure := errors.New("entropy unavailable")
 	calls := 0
 	s.generateID = func() (string, error) { calls++; return "", failure }
-	id, err := s.Shorten("https://example.com/")
+	id, err := s.Shorten(t.Context(), "https://example.com/")
 	require.ErrorIs(t, err, failure)
 	require.Empty(t, id)
 	require.Equal(t, 1, calls)
@@ -83,7 +92,7 @@ func TestStorageFailureDoesNotRetry(t *testing.T) {
 	s := New(storage)
 	calls := 0
 	s.generateID = func() (string, error) { calls++; return "abcdefgh", nil }
-	id, err := s.Shorten("https://example.com/")
+	id, err := s.Shorten(t.Context(), "https://example.com/")
 	require.ErrorIs(t, err, failure)
 	require.Empty(t, id)
 	require.Equal(t, 1, calls)

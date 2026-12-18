@@ -36,7 +36,7 @@ func (h *Handler) shortenJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, err := h.service.Shorten(request.URL)
+	id, err := h.service.Shorten(r.Context(), request.URL)
 	if err != nil {
 		if errors.Is(err, service.ErrInvalidURL) {
 			http.Error(w, "invalid URL", http.StatusBadRequest)

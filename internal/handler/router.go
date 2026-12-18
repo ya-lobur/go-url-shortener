@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -15,23 +16,25 @@ const maxRequestBodyBytes = 1 << 20 // 1 MiB after request decompression.
 
 // Service provides URL shortening and resolution for the HTTP handlers.
 type Service interface {
-	Shorten(string) (string, error)
-	Resolve(string) (string, bool)
+	Shorten(ctx context.Context, originalURL string) (string, error)
+	Resolve(ctx context.Context, id string) (string, bool, error)
 }
 
 type Handler struct {
 	service Service
+	pinger  DatabasePinger
 	baseURL string
 	logger  *zap.Logger
 }
 
-func New(service Service, cfg config.HandlerConfig, logger *zap.Logger) http.Handler {
-	h := &Handler{service: service, baseURL: strings.TrimRight(cfg.BaseURL, "/"), logger: logger}
+func New(service Service, pinger DatabasePinger, cfg config.HandlerConfig, logger *zap.Logger) http.Handler {
+	h := &Handler{service: service, pinger: pinger, baseURL: strings.TrimRight(cfg.BaseURL, "/"), logger: logger}
 	router := chi.NewRouter()
 	router.Use(middleware.Gzip(logger))
 	router.Use(middleware.LimitRequestBody(maxRequestBodyBytes))
 	router.Post("/", h.shortenPlainText)
 	router.Post("/api/shorten", h.shortenJSON)
+	router.Get("/ping", h.ping)
 	router.Get("/{id}", h.redirectToOriginalURL)
 	router.NotFound(writeInvalidRoute)
 	router.MethodNotAllowed(writeInvalidRoute)

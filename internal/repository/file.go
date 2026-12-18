@@ -2,6 +2,7 @@ package repository
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -62,7 +63,7 @@ func NewFileStorage(path string) (*FileStorage, error) {
 	return storage, nil
 }
 
-func (s *FileStorage) Save(id, originalURL string) (bool, error) {
+func (s *FileStorage) Save(_ context.Context, id, originalURL string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -87,12 +88,12 @@ func (s *FileStorage) Save(id, originalURL string) (bool, error) {
 	return true, nil
 }
 
-func (s *FileStorage) Get(id string) (string, bool) {
+func (s *FileStorage) Get(_ context.Context, id string) (string, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	originalURL, ok := s.urls[id]
-	return originalURL, ok
+	return originalURL, ok, nil
 }
 
 func writeSnapshot(path string, records []fileRecord) error {

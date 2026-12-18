@@ -25,7 +25,7 @@ func (h *Handler) shortenPlainText(w http.ResponseWriter, r *http.Request) {
 	}
 
 	originalURL := string(body)
-	id, err := h.service.Shorten(originalURL)
+	id, err := h.service.Shorten(r.Context(), originalURL)
 	if err != nil {
 		if errors.Is(err, service.ErrInvalidURL) {
 			http.Error(w, "invalid URL", http.StatusBadRequest)
