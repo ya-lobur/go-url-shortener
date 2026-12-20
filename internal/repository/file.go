@@ -9,8 +9,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"unicode/utf8"
+
+	"github.com/ya-lobur/go-url-shortener/internal/model"
 )
 
 type fileRecord struct {
@@ -63,28 +66,41 @@ func NewFileStorage(path string) (*FileStorage, error) {
 	return storage, nil
 }
 
-func (s *FileStorage) Save(_ context.Context, id, originalURL string) (bool, error) {
+func (s *FileStorage) Save(ctx context.Context, id, originalURL string) (bool, error) {
+	return s.SaveBatch(ctx, []model.URLMapping{{ID: id, OriginalURL: originalURL}})
+}
+
+func (s *FileStorage) SaveBatch(_ context.Context, mappings []model.URLMapping) (bool, error) {
+	if len(mappings) == 0 {
+		return true, nil
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if _, exists := s.urls[id]; exists {
+	if hasIDConflict(s.urls, mappings) {
 		return false, nil
 	}
-	if id == "" || originalURL == "" || !utf8.ValidString(id) || !utf8.ValidString(originalURL) {
-		return false, errors.New("short ID and original URL must be non-empty UTF-8 strings")
-	}
 
-	records := append(s.records, fileRecord{
-		UUID:        rand.Text(),
-		ShortURL:    id,
-		OriginalURL: originalURL,
-	})
+	records := slices.Grow(s.records, len(mappings))
+	for _, mapping := range mappings {
+		if mapping.ID == "" || mapping.OriginalURL == "" || !utf8.ValidString(mapping.ID) || !utf8.ValidString(mapping.OriginalURL) {
+			return false, errors.New("short ID and original URL must be non-empty UTF-8 strings")
+		}
+		records = append(records, fileRecord{
+			UUID:        rand.Text(),
+			ShortURL:    mapping.ID,
+			OriginalURL: mapping.OriginalURL,
+		})
+	}
 	if err := writeSnapshot(s.path, records); err != nil {
 		return false, fmt.Errorf("save URL storage %q: %w", s.path, err)
 	}
 
 	s.records = records
-	s.urls[id] = originalURL
+	for _, mapping := range mappings {
+		s.urls[mapping.ID] = mapping.OriginalURL
+	}
 	return true, nil
 }
 

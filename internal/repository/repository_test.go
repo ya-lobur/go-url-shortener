@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/ya-lobur/go-url-shortener/internal/model"
 	"github.com/ya-lobur/go-url-shortener/internal/repository"
 )
 
@@ -50,23 +51,37 @@ func TestFileStorageRestoresAndExtendsSnapshot(t *testing.T) {
 	require.Equal(t, "https://second.example/", original)
 }
 
-func TestFileStorageFailedSaveCanBeRetried(t *testing.T) {
+func TestFileStorageFailedBatchCanBeRetried(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "missing")
 	path := filepath.Join(dir, "storage.json")
 	storage, err := repository.NewFileStorage(path)
 	require.NoError(t, err)
 
-	saved, err := storage.Save(t.Context(), "id", "https://example.com/")
+	mappings := []model.URLMapping{
+		{ID: "first", OriginalURL: "https://example.com/first"},
+		{ID: "second", OriginalURL: "https://example.com/second"},
+	}
+	saved, err := storage.SaveBatch(t.Context(), mappings)
 	require.ErrorIs(t, err, os.ErrNotExist)
 	require.False(t, saved)
-	_, found, err := storage.Get(t.Context(), "id")
-	require.NoError(t, err)
-	require.False(t, found)
+	for _, mapping := range mappings {
+		_, found, err := storage.Get(t.Context(), mapping.ID)
+		require.NoError(t, err)
+		require.False(t, found)
+	}
 
 	require.NoError(t, os.Mkdir(dir, 0o700))
-	saved, err = storage.Save(t.Context(), "id", "https://example.com/")
+	saved, err = storage.SaveBatch(t.Context(), mappings)
 	require.NoError(t, err)
 	require.True(t, saved)
+	restored, err := repository.NewFileStorage(path)
+	require.NoError(t, err)
+	for _, mapping := range mappings {
+		originalURL, found, err := restored.Get(t.Context(), mapping.ID)
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Equal(t, mapping.OriginalURL, originalURL)
+	}
 }
 
 func TestFileStorageRejectsInvalidRecords(t *testing.T) {

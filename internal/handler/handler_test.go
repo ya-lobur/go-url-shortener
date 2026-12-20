@@ -134,6 +134,15 @@ func (s *serviceStub) Shorten(_ context.Context, original string) (string, error
 	return s.id, s.err
 }
 
+func (s *serviceStub) ShortenBatch(_ context.Context, originalURLs []string) ([]string, error) {
+	s.saved = append(s.saved, originalURLs...)
+	ids := make([]string, len(originalURLs))
+	for i := range ids {
+		ids[i] = s.id
+	}
+	return ids, s.err
+}
+
 func (s *serviceStub) Resolve(_ context.Context, id string) (string, bool, error) {
 	s.lookedUp = append(s.lookedUp, id)
 	return s.original, s.found, s.err

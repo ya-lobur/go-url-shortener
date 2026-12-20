@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/ya-lobur/go-url-shortener/internal/model"
 	"github.com/ya-lobur/go-url-shortener/internal/repository"
 )
 
@@ -59,12 +60,55 @@ func TestCollisionLimit(t *testing.T) {
 	require.Equal(t, 10, calls)
 }
 
+func TestShortenBatchRetriesCollision(t *testing.T) {
+	storage := repository.NewMemoryStorage()
+	saved, err := storage.Save(t.Context(), "occupied", "https://previous.example/")
+	require.NoError(t, err)
+	require.True(t, saved)
+
+	s := New(storage)
+	candidates := []string{"discarded", "occupied", "first", "second"}
+	s.generateID = func() (string, error) {
+		require.NotEmpty(t, candidates)
+		id := candidates[0]
+		candidates = candidates[1:]
+		return id, nil
+	}
+	originalURLs := []string{"https://first.example/", "https://second.example/"}
+	ids, err := s.ShortenBatch(t.Context(), originalURLs)
+	require.NoError(t, err)
+	require.Equal(t, []string{"first", "second"}, ids)
+	for i, id := range ids {
+		originalURL, found, err := s.Resolve(t.Context(), id)
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Equal(t, originalURLs[i], originalURL)
+	}
+	_, found, err := s.Resolve(t.Context(), "discarded")
+	require.NoError(t, err)
+	require.False(t, found)
+}
+
+func TestShortenBatchValidatesAllURLsBeforeSaving(t *testing.T) {
+	storage := &countingStorage{}
+	s := New(storage)
+	ids, err := s.ShortenBatch(t.Context(), []string{"https://example.com/", "/relative"})
+	require.ErrorIs(t, err, ErrInvalidURL)
+	require.Empty(t, ids)
+	require.Zero(t, storage.calls)
+}
+
 type countingStorage struct {
 	calls int
 	err   error
 }
 
 func (s *countingStorage) Save(context.Context, string, string) (bool, error) {
+	s.calls++
+	return false, s.err
+}
+
+func (s *countingStorage) SaveBatch(context.Context, []model.URLMapping) (bool, error) {
 	s.calls++
 	return false, s.err
 }

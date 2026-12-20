@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/ya-lobur/go-url-shortener/internal/model"
 	"github.com/ya-lobur/go-url-shortener/internal/repository"
 	"github.com/ya-lobur/go-url-shortener/internal/service"
 )
@@ -14,7 +15,10 @@ import (
 type failedStorage struct{ err error }
 
 func (s failedStorage) Save(context.Context, string, string) (bool, error) { return false, s.err }
-func (s failedStorage) Get(context.Context, string) (string, bool, error)  { return "", false, s.err }
+func (s failedStorage) SaveBatch(context.Context, []model.URLMapping) (bool, error) {
+	return false, s.err
+}
+func (s failedStorage) Get(context.Context, string) (string, bool, error) { return "", false, s.err }
 
 func TestShortenAndResolve(t *testing.T) {
 	s := service.New(repository.NewMemoryStorage())

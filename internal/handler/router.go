@@ -17,6 +17,7 @@ const maxRequestBodyBytes = 1 << 20 // 1 MiB after request decompression.
 // Service provides URL shortening and resolution for the HTTP handlers.
 type Service interface {
 	Shorten(ctx context.Context, originalURL string) (string, error)
+	ShortenBatch(ctx context.Context, originalURLs []string) ([]string, error)
 	Resolve(ctx context.Context, id string) (string, bool, error)
 }
 
@@ -34,6 +35,7 @@ func New(service Service, pinger DatabasePinger, cfg config.HandlerConfig, logge
 	router.Use(middleware.LimitRequestBody(maxRequestBodyBytes))
 	router.Post("/", h.shortenPlainText)
 	router.Post("/api/shorten", h.shortenJSON)
+	router.Post("/api/shorten/batch", h.shortenBatch)
 	router.Get("/ping", h.ping)
 	router.Get("/{id}", h.redirectToOriginalURL)
 	router.NotFound(writeInvalidRoute)
