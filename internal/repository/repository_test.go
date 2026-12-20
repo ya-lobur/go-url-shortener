@@ -6,18 +6,20 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/ya-lobur/go-url-shortener/internal/model"
 	"github.com/ya-lobur/go-url-shortener/internal/repository"
 )
 
 func TestSaveDoesNotOverwrite(t *testing.T) {
 	s := repository.NewMemoryStorage()
-	saved, err := s.Save("id", "https://first.example/")
+	saved, err := s.Save(t.Context(), "id", "https://first.example/")
 	require.NoError(t, err)
 	require.True(t, saved)
-	saved, err = s.Save("id", "https://second.example/")
+	saved, err = s.Save(t.Context(), "id", "https://second.example/")
 	require.NoError(t, err)
 	require.False(t, saved)
-	original, found := s.Get("id")
+	original, found, err := s.Get(t.Context(), "id")
+	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, "https://first.example/", original)
 }
@@ -30,39 +32,56 @@ func TestFileStorageRestoresAndExtendsSnapshot(t *testing.T) {
 	storage, err := repository.NewFileStorage(path)
 	require.NoError(t, err)
 
-	saved, err := storage.Save("first", "https://another.example/")
+	saved, err := storage.Save(t.Context(), "first", "https://another.example/")
 	require.NoError(t, err)
 	require.False(t, saved)
-	saved, err = storage.Save("second", "https://second.example/")
+	saved, err = storage.Save(t.Context(), "second", "https://second.example/")
 	require.NoError(t, err)
 	require.True(t, saved)
 
 	restored, err := repository.NewFileStorage(path)
 	require.NoError(t, err)
-	original, found := restored.Get("first")
+	original, found, err := restored.Get(t.Context(), "first")
+	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, "https://first.example/", original)
-	original, found = restored.Get("second")
+	original, found, err = restored.Get(t.Context(), "second")
+	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, "https://second.example/", original)
 }
 
-func TestFileStorageFailedSaveCanBeRetried(t *testing.T) {
+func TestFileStorageFailedBatchCanBeRetried(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "missing")
 	path := filepath.Join(dir, "storage.json")
 	storage, err := repository.NewFileStorage(path)
 	require.NoError(t, err)
 
-	saved, err := storage.Save("id", "https://example.com/")
+	mappings := []model.URLMapping{
+		{ID: "first", OriginalURL: "https://example.com/first"},
+		{ID: "second", OriginalURL: "https://example.com/second"},
+	}
+	saved, err := storage.SaveBatch(t.Context(), mappings)
 	require.ErrorIs(t, err, os.ErrNotExist)
 	require.False(t, saved)
-	_, found := storage.Get("id")
-	require.False(t, found)
+	for _, mapping := range mappings {
+		_, found, err := storage.Get(t.Context(), mapping.ID)
+		require.NoError(t, err)
+		require.False(t, found)
+	}
 
 	require.NoError(t, os.Mkdir(dir, 0o700))
-	saved, err = storage.Save("id", "https://example.com/")
+	saved, err = storage.SaveBatch(t.Context(), mappings)
 	require.NoError(t, err)
 	require.True(t, saved)
+	restored, err := repository.NewFileStorage(path)
+	require.NoError(t, err)
+	for _, mapping := range mappings {
+		originalURL, found, err := restored.Get(t.Context(), mapping.ID)
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Equal(t, mapping.OriginalURL, originalURL)
+	}
 }
 
 func TestFileStorageRejectsInvalidRecords(t *testing.T) {
@@ -75,7 +94,7 @@ func TestFileStorageRejectsInvalidRecords(t *testing.T) {
 		{"id", ""},
 		{"id", "https://example.com/\xff"},
 	} {
-		saved, err := storage.Save(record.id, record.url)
+		saved, err := storage.Save(t.Context(), record.id, record.url)
 		require.Error(t, err)
 		require.False(t, saved)
 	}

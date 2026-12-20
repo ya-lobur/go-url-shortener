@@ -2,6 +2,7 @@ package handler_test
 
 import (
 	"compress/gzip"
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -128,14 +129,23 @@ type serviceStub struct {
 	lookedUp []string
 }
 
-func (s *serviceStub) Shorten(original string) (string, error) {
+func (s *serviceStub) Shorten(_ context.Context, original string) (string, error) {
 	s.saved = append(s.saved, original)
 	return s.id, s.err
 }
 
-func (s *serviceStub) Resolve(id string) (string, bool) {
+func (s *serviceStub) ShortenBatch(_ context.Context, originalURLs []string) ([]string, error) {
+	s.saved = append(s.saved, originalURLs...)
+	ids := make([]string, len(originalURLs))
+	for i := range ids {
+		ids[i] = s.id
+	}
+	return ids, s.err
+}
+
+func (s *serviceStub) Resolve(_ context.Context, id string) (string, bool, error) {
 	s.lookedUp = append(s.lookedUp, id)
-	return s.original, s.found
+	return s.original, s.found, s.err
 }
 
 func TestHandler_Shorten(t *testing.T) {
@@ -162,7 +172,7 @@ func TestHandler_Shorten(t *testing.T) {
 			request.Header.Set("Accept-Encoding", "gzip")
 			recorder := httptest.NewRecorder()
 
-			handler.New(storage, config.HandlerConfig{BaseURL: tt.baseURL}, zap.NewNop()).ServeHTTP(recorder, request)
+			handler.New(storage, nil, config.HandlerConfig{BaseURL: tt.baseURL}, zap.NewNop()).ServeHTTP(recorder, request)
 
 			response := recorder.Result()
 			defer response.Body.Close()
@@ -197,7 +207,7 @@ func TestHandler_InvalidShorten(t *testing.T) {
 			}
 			recorder := httptest.NewRecorder()
 
-			handler.New(storage, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
+			handler.New(storage, nil, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
 
 			assertBadRequest(t, recorder)
 			assert.Empty(t, storage.saved)
@@ -221,7 +231,7 @@ func TestHandler_BodyReadError(t *testing.T) {
 	request.Body = failingBody{}
 	recorder := httptest.NewRecorder()
 
-	handler.New(storage, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
+	handler.New(storage, nil, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
 
 	assertBadRequest(t, recorder)
 	assert.Empty(t, storage.saved)
@@ -245,7 +255,7 @@ func TestHandler_Redirect(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, tt.path, nil)
 			recorder := httptest.NewRecorder()
 
-			handler.New(storage, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
+			handler.New(storage, nil, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
 
 			response := recorder.Result()
 			defer response.Body.Close()
@@ -265,11 +275,23 @@ func TestHandler_UnknownID(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/unknown", nil)
 	recorder := httptest.NewRecorder()
 
-	handler.New(storage, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
+	handler.New(storage, nil, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
 
 	assertBadRequest(t, recorder)
 	assert.Equal(t, []string{"unknown"}, storage.lookedUp)
 	assert.Empty(t, storage.saved)
+}
+
+func TestHandler_ResolveStorageError(t *testing.T) {
+	svc := &serviceStub{err: errors.New("database is unavailable")}
+	request := httptest.NewRequest(http.MethodGet, "/abc123", nil)
+	recorder := httptest.NewRecorder()
+
+	handler.New(svc, nil, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
+
+	assert.Equal(t, http.StatusInternalServerError, recorder.Code)
+	assert.Empty(t, recorder.Header().Get("Location"))
+	assert.Equal(t, "cannot resolve URL\n", recorder.Body.String())
 }
 
 func TestHandler_InvalidRoute(t *testing.T) {
@@ -298,7 +320,7 @@ func TestHandler_InvalidRoute(t *testing.T) {
 			request.Header.Set("Content-Type", "text/plain")
 			recorder := httptest.NewRecorder()
 
-			handler.New(storage, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
+			handler.New(storage, nil, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
 
 			assertBadRequest(t, recorder)
 			assert.Equal(t, "invalid method or path\n", recorder.Body.String())
@@ -335,7 +357,7 @@ func TestHandler_ServiceError(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("https://example.com/"))
 			request.Header.Set("Content-Type", "text/plain")
 			recorder := httptest.NewRecorder()
-			handler.New(svc, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
+			handler.New(svc, nil, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, request)
 			require.Equal(t, tt.status, recorder.Code)
 			require.Empty(t, recorder.Header().Get("Location"))
 			require.NotContains(t, recorder.Body.String(), "storage unavailable")
@@ -352,7 +374,7 @@ func TestHandler_PercentID(t *testing.T) {
 		t.Run(tt.path, func(t *testing.T) {
 			svc := &serviceStub{original: "https://example.com/", found: true}
 			recorder := httptest.NewRecorder()
-			handler.New(svc, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, tt.path, nil))
+			handler.New(svc, nil, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, tt.path, nil))
 			require.Equal(t, http.StatusTemporaryRedirect, recorder.Code)
 			require.Equal(t, []string{tt.id}, svc.lookedUp)
 		})
