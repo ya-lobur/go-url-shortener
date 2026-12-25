@@ -1,0 +1,154 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/ya-lobur/go-url-shortener/internal/model"
+)
+
+const (
+	postgresQueryTimeout = 3 * time.Second
+	shortIDConstraint    = "short_urls_pkey"
+	originalURLIndex     = "short_urls_original_url_uidx"
+)
+
+func uniqueViolation(err error, constraint string) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == pgerrcode.UniqueViolation && pgErr.ConstraintName == constraint
+}
+
+// PostgresStorage persists URL mappings in PostgreSQL.
+type PostgresStorage struct {
+	db *sql.DB
+}
+
+func NewPostgresStorage(db *sql.DB) *PostgresStorage {
+	return &PostgresStorage{db: db}
+}
+
+func (s *PostgresStorage) Save(ctx context.Context, id, originalURL string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, postgresQueryTimeout)
+	defer cancel()
+
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO short_urls (short_id, original_url)
+		VALUES ($1, $2)
+	`, id, originalURL)
+	switch {
+	case err == nil:
+		return true, nil
+	case uniqueViolation(err, shortIDConstraint):
+		return false, nil
+	case uniqueViolation(err, originalURLIndex):
+		var existingID string
+		err := s.db.QueryRowContext(ctx, `
+			SELECT short_id FROM short_urls WHERE original_url = $1
+		`, originalURL).Scan(&existingID)
+		if err != nil {
+			return false, fmt.Errorf("read short ID for existing URL: %w", err)
+		}
+		return false, &model.URLAlreadyExistsError{ID: existingID}
+	default:
+		return false, fmt.Errorf("insert URL: %w", err)
+	}
+}
+
+func (s *PostgresStorage) SaveBatch(ctx context.Context, mappings []model.URLMapping) ([]string, error) {
+	if len(mappings) == 0 {
+		return []string{}, nil
+	}
+
+	candidateIDs := make([]string, len(mappings))
+	originalURLs := make([]string, len(mappings))
+	for i, mapping := range mappings {
+		candidateIDs[i] = mapping.ID
+		originalURLs[i] = mapping.OriginalURL
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, postgresQueryTimeout)
+	defer cancel()
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, fmt.Errorf("begin URL batch transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	// Choose the first candidate ID per original URL and process URL keys in a consistent order.
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO short_urls (short_id, original_url)
+		SELECT DISTINCT ON (original_url) short_id, original_url
+		FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS batch(short_id, original_url, position)
+		ORDER BY original_url, position
+		ON CONFLICT (original_url) DO NOTHING
+	`, candidateIDs, originalURLs)
+	if uniqueViolation(err, shortIDConstraint) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("insert URL batch: %w", err)
+	}
+
+	// Use a fresh snapshot to read IDs committed by a concurrent insert that caused DO NOTHING.
+	rows, err := tx.QueryContext(ctx, `
+		SELECT urls.short_id
+		FROM unnest($1::text[]) WITH ORDINALITY AS batch(original_url, position)
+		JOIN short_urls AS urls USING (original_url)
+		ORDER BY batch.position
+	`, originalURLs)
+	if err != nil {
+		return nil, fmt.Errorf("read saved IDs for URL batch: %w", err)
+	}
+	defer rows.Close()
+
+	ids := make([]string, 0, len(mappings))
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan saved ID for URL batch: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read saved IDs for URL batch: %w", err)
+	}
+	if len(ids) != len(mappings) {
+		return nil, fmt.Errorf("read saved IDs for URL batch: got %d IDs for %d URLs", len(ids), len(mappings))
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit URL batch: %w", err)
+	}
+	return ids, nil
+}
+
+func (s *PostgresStorage) Get(ctx context.Context, id string) (string, bool, error) {
+	// PostgreSQL text cannot represent invalid UTF-8 or contain a NUL byte.
+	if !utf8.ValidString(id) || strings.IndexByte(id, 0) >= 0 {
+		return "", false, nil
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, postgresQueryTimeout)
+	defer cancel()
+
+	var originalURL string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT original_url
+		FROM short_urls
+		WHERE short_id = $1
+	`, id).Scan(&originalURL)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read URL from PostgreSQL: %w", err)
+	}
+
+	return originalURL, true, nil
+}

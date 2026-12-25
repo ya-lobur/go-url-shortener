@@ -2,14 +2,18 @@ package repository
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"unicode/utf8"
+
+	"github.com/ya-lobur/go-url-shortener/internal/model"
 )
 
 type fileRecord struct {
@@ -62,37 +66,53 @@ func NewFileStorage(path string) (*FileStorage, error) {
 	return storage, nil
 }
 
-func (s *FileStorage) Save(id, originalURL string) (bool, error) {
+func (s *FileStorage) Save(ctx context.Context, id, originalURL string) (bool, error) {
+	ids, err := s.SaveBatch(ctx, []model.URLMapping{{ID: id, OriginalURL: originalURL}})
+	return ids != nil, err
+}
+
+func (s *FileStorage) SaveBatch(_ context.Context, mappings []model.URLMapping) ([]string, error) {
+	if len(mappings) == 0 {
+		return []string{}, nil
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if _, exists := s.urls[id]; exists {
-		return false, nil
-	}
-	if id == "" || originalURL == "" || !utf8.ValidString(id) || !utf8.ValidString(originalURL) {
-		return false, errors.New("short ID and original URL must be non-empty UTF-8 strings")
+	if hasIDConflict(s.urls, mappings) {
+		return nil, nil
 	}
 
-	records := append(s.records, fileRecord{
-		UUID:        rand.Text(),
-		ShortURL:    id,
-		OriginalURL: originalURL,
-	})
+	records := slices.Grow(s.records, len(mappings))
+	for _, mapping := range mappings {
+		if mapping.ID == "" || mapping.OriginalURL == "" || !utf8.ValidString(mapping.ID) || !utf8.ValidString(mapping.OriginalURL) {
+			return nil, errors.New("short ID and original URL must be non-empty UTF-8 strings")
+		}
+		records = append(records, fileRecord{
+			UUID:        rand.Text(),
+			ShortURL:    mapping.ID,
+			OriginalURL: mapping.OriginalURL,
+		})
+	}
 	if err := writeSnapshot(s.path, records); err != nil {
-		return false, fmt.Errorf("save URL storage %q: %w", s.path, err)
+		return nil, fmt.Errorf("save URL storage %q: %w", s.path, err)
 	}
 
 	s.records = records
-	s.urls[id] = originalURL
-	return true, nil
+	ids := make([]string, len(mappings))
+	for i, mapping := range mappings {
+		s.urls[mapping.ID] = mapping.OriginalURL
+		ids[i] = mapping.ID
+	}
+	return ids, nil
 }
 
-func (s *FileStorage) Get(id string) (string, bool) {
+func (s *FileStorage) Get(_ context.Context, id string) (string, bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	originalURL, ok := s.urls[id]
-	return originalURL, ok
+	return originalURL, ok, nil
 }
 
 func writeSnapshot(path string, records []fileRecord) error {
