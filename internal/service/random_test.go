@@ -12,7 +12,7 @@ import (
 
 func TestRandomIDFormat(t *testing.T) {
 	s := New(repository.NewMemoryStorage())
-	for i := 0; i < 100; i++ {
+	for range 100 {
 		id, err := s.Shorten(t.Context(), "https://example.com/")
 		require.NoError(t, err)
 		require.Regexp(t, `^[0-9a-zA-Z]{8}$`, id)
@@ -108,9 +108,9 @@ func (s *countingStorage) Save(context.Context, string, string) (bool, error) {
 	return false, s.err
 }
 
-func (s *countingStorage) SaveBatch(context.Context, []model.URLMapping) (bool, error) {
+func (s *countingStorage) SaveBatch(context.Context, []model.URLMapping) ([]string, error) {
 	s.calls++
-	return false, s.err
+	return nil, s.err
 }
 
 func (s *countingStorage) Get(context.Context, string) (string, bool, error) {

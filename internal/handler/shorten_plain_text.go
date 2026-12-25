@@ -6,9 +6,8 @@ import (
 	"mime"
 	"net/http"
 
-	"go.uber.org/zap"
-
 	"github.com/ya-lobur/go-url-shortener/internal/service"
+	"go.uber.org/zap"
 )
 
 func (h *Handler) shortenPlainText(w http.ResponseWriter, r *http.Request) {
@@ -24,19 +23,16 @@ func (h *Handler) shortenPlainText(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	originalURL := string(body)
-	id, err := h.service.Shorten(r.Context(), originalURL)
-	if err != nil {
-		if errors.Is(err, service.ErrInvalidURL) {
-			http.Error(w, "invalid URL", http.StatusBadRequest)
-		} else {
-			h.logger.Info("Failed to shorten URL", zap.Error(err))
-			http.Error(w, "cannot shorten URL", http.StatusInternalServerError)
-		}
+	id, err := h.service.Shorten(r.Context(), string(body))
+	status := http.StatusCreated
+	if errors.Is(err, service.ErrURLAlreadyExists) {
+		status = http.StatusConflict
+	} else if err != nil {
+		h.writeShortenError(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain")
-	w.WriteHeader(http.StatusCreated)
+	w.WriteHeader(status)
 	if _, err := io.WriteString(w, h.baseURL+"/"+id); err != nil {
 		h.logger.Info("Failed to write shortened URL", zap.Error(err))
 	}

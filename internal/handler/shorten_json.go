@@ -32,11 +32,14 @@ func (h *Handler) shortenJSON(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id, err := h.service.Shorten(r.Context(), request.URL)
-	if err != nil {
+	status := http.StatusCreated
+	if errors.Is(err, service.ErrURLAlreadyExists) {
+		status = http.StatusConflict
+	} else if err != nil {
 		h.writeShortenError(w, err)
 		return
 	}
-	h.writeCreatedJSON(w, shortenJSONResponse{Result: h.baseURL + "/" + id})
+	h.writeJSONResponse(w, status, shortenJSONResponse{Result: h.baseURL + "/" + id})
 }
 
 func readJSONRequest(w http.ResponseWriter, r *http.Request, dst any) bool {
@@ -68,7 +71,7 @@ func (h *Handler) writeShortenError(w http.ResponseWriter, err error) {
 	http.Error(w, "cannot shorten URL", http.StatusInternalServerError)
 }
 
-func (h *Handler) writeCreatedJSON(w http.ResponseWriter, response any) {
+func (h *Handler) writeJSONResponse(w http.ResponseWriter, status int, response any) {
 	body, err := json.Marshal(response)
 	if err != nil {
 		h.logger.Info("Failed to encode shortened URL", zap.Error(err))
@@ -76,7 +79,7 @@ func (h *Handler) writeCreatedJSON(w http.ResponseWriter, response any) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
+	w.WriteHeader(status)
 	if _, err := w.Write(body); err != nil {
 		h.logger.Info("Failed to write shortened URL", zap.Error(err))
 	}

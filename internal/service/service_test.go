@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -15,8 +16,8 @@ import (
 type failedStorage struct{ err error }
 
 func (s failedStorage) Save(context.Context, string, string) (bool, error) { return false, s.err }
-func (s failedStorage) SaveBatch(context.Context, []model.URLMapping) (bool, error) {
-	return false, s.err
+func (s failedStorage) SaveBatch(context.Context, []model.URLMapping) ([]string, error) {
+	return nil, s.err
 }
 func (s failedStorage) Get(context.Context, string) (string, bool, error) { return "", false, s.err }
 
@@ -62,11 +63,18 @@ func TestShortenStorageError(t *testing.T) {
 	require.ErrorIs(t, err, failure)
 }
 
+func TestShortenReturnsExistingIDOnURLConflict(t *testing.T) {
+	conflict := fmt.Errorf("insert URL: %w", &model.URLAlreadyExistsError{ID: "existing"})
+	id, err := service.New(failedStorage{conflict}).Shorten(t.Context(), "https://example.com/")
+	require.ErrorIs(t, err, service.ErrURLAlreadyExists)
+	require.Equal(t, "existing", id)
+}
+
 func TestConcurrentShorten(t *testing.T) {
 	s := service.New(repository.NewMemoryStorage())
 	var wg sync.WaitGroup
 	ids := make(chan string, 100)
-	for i := 0; i < 100; i++ {
+	for range 100 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

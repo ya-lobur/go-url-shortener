@@ -5,3 +5,12 @@ type URLMapping struct {
 	ID          string
 	OriginalURL string
 }
+
+// URLAlreadyExistsError carries the short ID already assigned to an original URL.
+type URLAlreadyExistsError struct {
+	ID string
+}
+
+func (e *URLAlreadyExistsError) Error() string {
+	return "original URL already exists"
+}

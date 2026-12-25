@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -184,6 +185,28 @@ func TestHandler_Shorten(t *testing.T) {
 			assert.Equal(t, tt.wantURL, string(body))
 			assert.Equal(t, []string{tt.original}, storage.saved)
 			assert.Empty(t, storage.lookedUp)
+		})
+	}
+}
+
+func TestHandler_ShortenExistingURL(t *testing.T) {
+	for _, tt := range []struct {
+		path, contentType, requestBody, responseBody string
+	}{
+		{"/", "text/plain", "https://example.com/", "http://localhost:8080/abc123"},
+		{"/api/shorten", "application/json", `{"url":"https://example.com/"}`, `{"result":"http://localhost:8080/abc123"}`},
+	} {
+		t.Run(tt.contentType, func(t *testing.T) {
+			s := &serviceStub{id: "abc123", err: fmt.Errorf("shorten URL: %w", service.ErrURLAlreadyExists)}
+			r := httptest.NewRequest(http.MethodPost, tt.path, strings.NewReader(tt.requestBody))
+			r.Header.Set("Content-Type", tt.contentType)
+			w := httptest.NewRecorder()
+
+			handler.New(s, nil, config.HandlerConfig{BaseURL: "http://localhost:8080"}, zap.NewNop()).ServeHTTP(w, r)
+
+			assert.Equal(t, http.StatusConflict, w.Code)
+			assert.Equal(t, tt.contentType, w.Header().Get("Content-Type"))
+			assert.Equal(t, tt.responseBody, w.Body.String())
 		})
 	}
 }

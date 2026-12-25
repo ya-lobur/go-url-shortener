@@ -18,20 +18,23 @@ func NewMemoryStorage() *MemoryStorage {
 }
 
 func (s *MemoryStorage) Save(ctx context.Context, id, originalURL string) (bool, error) {
-	return s.SaveBatch(ctx, []model.URLMapping{{ID: id, OriginalURL: originalURL}})
+	ids, err := s.SaveBatch(ctx, []model.URLMapping{{ID: id, OriginalURL: originalURL}})
+	return ids != nil, err
 }
 
-func (s *MemoryStorage) SaveBatch(_ context.Context, mappings []model.URLMapping) (bool, error) {
+func (s *MemoryStorage) SaveBatch(_ context.Context, mappings []model.URLMapping) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if hasIDConflict(s.urls, mappings) {
-		return false, nil
+		return nil, nil
 	}
-	for _, mapping := range mappings {
+	ids := make([]string, len(mappings))
+	for i, mapping := range mappings {
 		s.urls[mapping.ID] = mapping.OriginalURL
+		ids[i] = mapping.ID
 	}
-	return true, nil
+	return ids, nil
 }
 
 func (s *MemoryStorage) Get(_ context.Context, id string) (string, bool, error) {

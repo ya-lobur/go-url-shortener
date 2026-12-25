@@ -67,25 +67,26 @@ func NewFileStorage(path string) (*FileStorage, error) {
 }
 
 func (s *FileStorage) Save(ctx context.Context, id, originalURL string) (bool, error) {
-	return s.SaveBatch(ctx, []model.URLMapping{{ID: id, OriginalURL: originalURL}})
+	ids, err := s.SaveBatch(ctx, []model.URLMapping{{ID: id, OriginalURL: originalURL}})
+	return ids != nil, err
 }
 
-func (s *FileStorage) SaveBatch(_ context.Context, mappings []model.URLMapping) (bool, error) {
+func (s *FileStorage) SaveBatch(_ context.Context, mappings []model.URLMapping) ([]string, error) {
 	if len(mappings) == 0 {
-		return true, nil
+		return []string{}, nil
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if hasIDConflict(s.urls, mappings) {
-		return false, nil
+		return nil, nil
 	}
 
 	records := slices.Grow(s.records, len(mappings))
 	for _, mapping := range mappings {
 		if mapping.ID == "" || mapping.OriginalURL == "" || !utf8.ValidString(mapping.ID) || !utf8.ValidString(mapping.OriginalURL) {
-			return false, errors.New("short ID and original URL must be non-empty UTF-8 strings")
+			return nil, errors.New("short ID and original URL must be non-empty UTF-8 strings")
 		}
 		records = append(records, fileRecord{
 			UUID:        rand.Text(),
@@ -94,14 +95,16 @@ func (s *FileStorage) SaveBatch(_ context.Context, mappings []model.URLMapping) 
 		})
 	}
 	if err := writeSnapshot(s.path, records); err != nil {
-		return false, fmt.Errorf("save URL storage %q: %w", s.path, err)
+		return nil, fmt.Errorf("save URL storage %q: %w", s.path, err)
 	}
 
 	s.records = records
-	for _, mapping := range mappings {
+	ids := make([]string, len(mappings))
+	for i, mapping := range mappings {
 		s.urls[mapping.ID] = mapping.OriginalURL
+		ids[i] = mapping.ID
 	}
-	return true, nil
+	return ids, nil
 }
 
 func (s *FileStorage) Get(_ context.Context, id string) (string, bool, error) {

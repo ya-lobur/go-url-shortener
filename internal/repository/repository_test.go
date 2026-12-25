@@ -61,9 +61,9 @@ func TestFileStorageFailedBatchCanBeRetried(t *testing.T) {
 		{ID: "first", OriginalURL: "https://example.com/first"},
 		{ID: "second", OriginalURL: "https://example.com/second"},
 	}
-	saved, err := storage.SaveBatch(t.Context(), mappings)
+	ids, err := storage.SaveBatch(t.Context(), mappings)
 	require.ErrorIs(t, err, os.ErrNotExist)
-	require.False(t, saved)
+	require.Nil(t, ids)
 	for _, mapping := range mappings {
 		_, found, err := storage.Get(t.Context(), mapping.ID)
 		require.NoError(t, err)
@@ -71,9 +71,9 @@ func TestFileStorageFailedBatchCanBeRetried(t *testing.T) {
 	}
 
 	require.NoError(t, os.Mkdir(dir, 0o700))
-	saved, err = storage.SaveBatch(t.Context(), mappings)
+	ids, err = storage.SaveBatch(t.Context(), mappings)
 	require.NoError(t, err)
-	require.True(t, saved)
+	require.Equal(t, []string{"first", "second"}, ids)
 	restored, err := repository.NewFileStorage(path)
 	require.NoError(t, err)
 	for _, mapping := range mappings {

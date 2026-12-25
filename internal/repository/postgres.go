@@ -9,10 +9,21 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/ya-lobur/go-url-shortener/internal/model"
 )
 
-const postgresQueryTimeout = 3 * time.Second
+const (
+	postgresQueryTimeout = 3 * time.Second
+	shortIDConstraint    = "short_urls_pkey"
+	originalURLIndex     = "short_urls_original_url_uidx"
+)
+
+func uniqueViolation(err error, constraint string) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == pgerrcode.UniqueViolation && pgErr.ConstraintName == constraint
+}
 
 // PostgresStorage persists URL mappings in PostgreSQL.
 type PostgresStorage struct {
@@ -27,65 +38,94 @@ func (s *PostgresStorage) Save(ctx context.Context, id, originalURL string) (boo
 	ctx, cancel := context.WithTimeout(ctx, postgresQueryTimeout)
 	defer cancel()
 
-	result, err := s.db.ExecContext(ctx, `
+	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO short_urls (short_id, original_url)
 		VALUES ($1, $2)
-		ON CONFLICT (short_id) DO NOTHING
 	`, id, originalURL)
-	if err != nil {
-		return false, err
+	switch {
+	case err == nil:
+		return true, nil
+	case uniqueViolation(err, shortIDConstraint):
+		return false, nil
+	case uniqueViolation(err, originalURLIndex):
+		var existingID string
+		err := s.db.QueryRowContext(ctx, `
+			SELECT short_id FROM short_urls WHERE original_url = $1
+		`, originalURL).Scan(&existingID)
+		if err != nil {
+			return false, fmt.Errorf("read short ID for existing URL: %w", err)
+		}
+		return false, &model.URLAlreadyExistsError{ID: existingID}
+	default:
+		return false, fmt.Errorf("insert URL: %w", err)
 	}
-	inserted, err := result.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-
-	return inserted == 1, nil
 }
 
-func (s *PostgresStorage) SaveBatch(ctx context.Context, mappings []model.URLMapping) (bool, error) {
+func (s *PostgresStorage) SaveBatch(ctx context.Context, mappings []model.URLMapping) ([]string, error) {
 	if len(mappings) == 0 {
-		return true, nil
+		return []string{}, nil
 	}
 
-	ids := make([]string, len(mappings))
+	candidateIDs := make([]string, len(mappings))
 	originalURLs := make([]string, len(mappings))
 	for i, mapping := range mappings {
-		ids[i] = mapping.ID
+		candidateIDs[i] = mapping.ID
 		originalURLs[i] = mapping.OriginalURL
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, postgresQueryTimeout)
 	defer cancel()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
-		return false, fmt.Errorf("begin URL batch transaction: %w", err)
+		return nil, fmt.Errorf("begin URL batch transaction: %w", err)
 	}
 	defer tx.Rollback()
 
-	// Insert IDs in a consistent order so concurrent batches acquire conflicting keys in the same order.
-	result, err := tx.ExecContext(ctx, `
+	// Choose the first candidate ID per original URL and process URL keys in a consistent order.
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO short_urls (short_id, original_url)
-		SELECT short_id, original_url
-		FROM unnest($1::text[], $2::text[]) AS batch(short_id, original_url)
-		ORDER BY short_id COLLATE "C"
-		ON CONFLICT (short_id) DO NOTHING
-	`, ids, originalURLs)
+		SELECT DISTINCT ON (original_url) short_id, original_url
+		FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS batch(short_id, original_url, position)
+		ORDER BY original_url, position
+		ON CONFLICT (original_url) DO NOTHING
+	`, candidateIDs, originalURLs)
+	if uniqueViolation(err, shortIDConstraint) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("insert URL batch: %w", err)
+	}
 
+	// Use a fresh snapshot to read IDs committed by a concurrent insert that caused DO NOTHING.
+	rows, err := tx.QueryContext(ctx, `
+		SELECT urls.short_id
+		FROM unnest($1::text[]) WITH ORDINALITY AS batch(original_url, position)
+		JOIN short_urls AS urls USING (original_url)
+		ORDER BY batch.position
+	`, originalURLs)
 	if err != nil {
-		return false, fmt.Errorf("insert URL batch: %w", err)
+		return nil, fmt.Errorf("read saved IDs for URL batch: %w", err)
 	}
-	inserted, err := result.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("count inserted URLs: %w", err)
+	defer rows.Close()
+
+	ids := make([]string, 0, len(mappings))
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan saved ID for URL batch: %w", err)
+		}
+		ids = append(ids, id)
 	}
-	if inserted != int64(len(mappings)) {
-		return false, nil
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read saved IDs for URL batch: %w", err)
+	}
+	if len(ids) != len(mappings) {
+		return nil, fmt.Errorf("read saved IDs for URL batch: got %d IDs for %d URLs", len(ids), len(mappings))
 	}
 	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("commit URL batch: %w", err)
+		return nil, fmt.Errorf("commit URL batch: %w", err)
 	}
-	return true, nil
+	return ids, nil
 }
 
 func (s *PostgresStorage) Get(ctx context.Context, id string) (string, bool, error) {

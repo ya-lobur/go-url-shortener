@@ -14,14 +14,20 @@ import (
 )
 
 var ErrInvalidURL = errors.New("invalid URL")
+
+// ErrURLAlreadyExists indicates that Shorten returned the ID of a previously saved URL.
+var ErrURLAlreadyExists = errors.New("original URL already exists")
+
 var errIDAttemptsExhausted = errors.New("URL identifier generation attempts exhausted")
 
 // Storage stores URL mappings by short ID.
 type Storage interface {
 	// Save atomically inserts a mapping and returns false, nil if the ID is occupied.
+	// A duplicate original URL can be reported as a *model.URLAlreadyExistsError.
 	Save(ctx context.Context, id, originalURL string) (bool, error)
-	// SaveBatch inserts all mappings atomically. An ID collision leaves storage unchanged and returns false, nil.
-	SaveBatch(ctx context.Context, mappings []model.URLMapping) (bool, error)
+	// SaveBatch stores the mappings atomically and returns their IDs in input order.
+	// An ID collision leaves storage unchanged and returns nil, nil.
+	SaveBatch(ctx context.Context, mappings []model.URLMapping) ([]string, error)
 	// Get returns an empty string, false, and nil if the ID does not exist.
 	Get(ctx context.Context, id string) (string, bool, error)
 }
@@ -54,6 +60,7 @@ func randomID() (string, error) {
 	return string(id[:]), nil
 }
 
+// Shorten returns the stored ID along with ErrURLAlreadyExists when storage reports a duplicate URL.
 func (s *Service) Shorten(ctx context.Context, originalURL string) (string, error) {
 	if !validURL(originalURL) {
 		return "", ErrInvalidURL
@@ -65,6 +72,9 @@ func (s *Service) Shorten(ctx context.Context, originalURL string) (string, erro
 		}
 		saved, err := s.storage.Save(ctx, id, originalURL)
 		if err != nil {
+			if conflict, ok := errors.AsType[*model.URLAlreadyExistsError](err); ok {
+				return conflict.ID, ErrURLAlreadyExists
+			}
 			return "", fmt.Errorf("save URL: %w", err)
 		}
 		if saved {
@@ -99,20 +109,15 @@ func (s *Service) ShortenBatch(ctx context.Context, originalURLs []string) ([]st
 			}
 			mappings[i].ID = id
 		}
-		saved, err := s.storage.SaveBatch(ctx, mappings)
+		ids, err := s.storage.SaveBatch(ctx, mappings)
 		if err != nil {
 			return nil, fmt.Errorf("save URL batch: %w", err)
 		}
-		if saved {
-			ids := make([]string, len(mappings))
-			for i, mapping := range mappings {
-				ids[i] = mapping.ID
-			}
+		if ids != nil {
 			return ids, nil
 		}
 	}
 	return nil, errIDAttemptsExhausted
-
 }
 
 func validURL(originalURL string) bool {

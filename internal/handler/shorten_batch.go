@@ -44,6 +44,5 @@ func (h *Handler) shortenBatch(w http.ResponseWriter, r *http.Request) {
 			ShortURL:      h.baseURL + "/" + ids[i],
 		}
 	}
-	h.writeCreatedJSON(w, response)
-
+	h.writeJSONResponse(w, http.StatusCreated, response)
 }
