@@ -13,12 +13,14 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/ya-lobur/go-url-shortener/internal/model"
+	"github.com/ya-lobur/go-url-shortener/migrations"
 )
 
 const (
-	postgresQueryTimeout = 3 * time.Second
-	shortIDConstraint    = "short_urls_short_id_key"
-	originalURLIndex     = "short_urls_original_url_uidx"
+	postgresStartupTimeout = 30 * time.Second
+	postgresQueryTimeout   = 3 * time.Second
+	shortIDConstraint      = "short_urls_short_id_key"
+	originalURLIndex       = "short_urls_original_url_uidx"
 )
 
 func uniqueViolation(err error, constraint string) bool {
@@ -27,12 +29,36 @@ func uniqueViolation(err error, constraint string) bool {
 }
 
 // PostgresStorage persists URL mappings in PostgreSQL.
+// It must be initialized with NewPostgresStorage before accessing the database.
 type PostgresStorage struct {
 	pool *pgxpool.Pool
 }
 
-func NewPostgresStorage(pool *pgxpool.Pool) *PostgresStorage {
-	return &PostgresStorage{pool: pool}
+// NewPostgresStorage opens a pool and applies migrations before returning the storage.
+func NewPostgresStorage(ctx context.Context, dsn string) (*PostgresStorage, error) {
+	ctx, cancel := context.WithTimeout(ctx, postgresStartupTimeout)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		// A driver configuration error may contain credentials from the DSN.
+		return nil, errors.New("initialize PostgreSQL pool: check DATABASE_DSN or -d")
+	}
+	if err := migrations.Up(ctx, pool); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("apply PostgreSQL migrations: %w", err)
+	}
+	return &PostgresStorage{pool: pool}, nil
+}
+
+// Close releases the PostgreSQL pool owned by the storage.
+func (s *PostgresStorage) Close() {
+	s.pool.Close()
+}
+
+// Ping checks connectivity through the storage's pool.
+func (s *PostgresStorage) Ping(ctx context.Context) error {
+	return s.pool.Ping(ctx)
 }
 
 func (s *PostgresStorage) Save(ctx context.Context, id, originalURL string) (bool, error) {

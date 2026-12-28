@@ -86,7 +86,7 @@ func TestSaveEmptyBatchSucceeds(t *testing.T) {
 	}{
 		{"memory", repository.NewMemoryStorage()},
 		{"file", file},
-		{"postgres", repository.NewPostgresStorage(nil)},
+		{"postgres", &repository.PostgresStorage{}}, // An empty batch needs no database connection.
 	} {
 		t.Run(backend.name, func(t *testing.T) {
 			ids, ok, err := backend.storage.SaveBatch(t.Context(), nil)

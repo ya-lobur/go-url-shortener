@@ -9,8 +9,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/ya-lobur/go-url-shortener/migrations"
 	"go.uber.org/zap"
 
 	"github.com/ya-lobur/go-url-shortener/internal/config"
@@ -21,10 +19,7 @@ import (
 	"github.com/ya-lobur/go-url-shortener/internal/service"
 )
 
-const (
-	migrationTimeout = 30 * time.Second
-	shutdownTimeout  = 5 * time.Second
-)
+const shutdownTimeout = 5 * time.Second
 
 func main() {
 	cfg := config.Parse()
@@ -50,21 +45,13 @@ func run(ctx context.Context, cfg config.Config) error {
 	var pinger handler.DatabasePinger
 	switch {
 	case cfg.Database.DSN != "":
-		pool, err := pgxpool.New(ctx, cfg.Database.DSN)
+		postgres, err := repository.NewPostgresStorage(ctx, cfg.Database.DSN)
 		if err != nil {
-			// A driver configuration error may contain credentials from the DSN.
-			return fmt.Errorf("initialize PostgreSQL pool: check DATABASE_DSN or -d")
+			return err
 		}
-		defer pool.Close()
-
-		migrationCtx, cancel := context.WithTimeout(ctx, migrationTimeout)
-		err = migrations.Up(migrationCtx, pool)
-		cancel()
-		if err != nil {
-			return fmt.Errorf("apply PostgreSQL migrations: %w", err)
-		}
-		storage = repository.NewPostgresStorage(pool)
-		pinger = pool
+		defer postgres.Close()
+		storage = postgres
+		pinger = postgres
 	case cfg.Storage.FilePath != "":
 		fileStorage, err := repository.NewFileStorage(cfg.Storage.FilePath)
 		if err != nil {
