@@ -16,7 +16,7 @@ import (
 
 const (
 	postgresQueryTimeout = 3 * time.Second
-	shortIDConstraint    = "short_urls_pkey"
+	shortIDConstraint    = "short_urls_short_id_key"
 	originalURLIndex     = "short_urls_original_url_uidx"
 )
 

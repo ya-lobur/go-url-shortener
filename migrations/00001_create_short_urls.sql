@@ -1,8 +1,10 @@
 -- +goose Up
 CREATE TABLE short_urls
 (
-    short_id     TEXT COLLATE "C" PRIMARY KEY,
-    original_url TEXT NOT NULL
+    id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    short_id     TEXT COLLATE "C" NOT NULL,
+    original_url TEXT NOT NULL,
+    CONSTRAINT short_urls_short_id_key UNIQUE (short_id)
 );
 
 -- +goose Down
