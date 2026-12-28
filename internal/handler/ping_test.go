@@ -19,9 +19,9 @@ import (
 func TestPingChecksDatabaseOnEveryRequest(t *testing.T) {
 	pinger := NewMockDatabasePinger(gomock.NewController(t))
 	gomock.InOrder(
-		pinger.EXPECT().PingContext(gomock.Any()).Return(nil),
-		pinger.EXPECT().PingContext(gomock.Any()).Return(errors.New("connection lost")),
-		pinger.EXPECT().PingContext(gomock.Any()).Return(nil),
+		pinger.EXPECT().Ping(gomock.Any()).Return(nil),
+		pinger.EXPECT().Ping(gomock.Any()).Return(errors.New("connection lost")),
+		pinger.EXPECT().Ping(gomock.Any()).Return(nil),
 	)
 
 	core, logs := observer.New(zap.DebugLevel)
@@ -43,7 +43,7 @@ func TestPingChecksDatabaseOnEveryRequest(t *testing.T) {
 
 func TestPingUsesRequestContext(t *testing.T) {
 	pinger := NewMockDatabasePinger(gomock.NewController(t))
-	pinger.EXPECT().PingContext(gomock.Any()).DoAndReturn(func(ctx context.Context) error {
+	pinger.EXPECT().Ping(gomock.Any()).DoAndReturn(func(ctx context.Context) error {
 		_, hasDeadline := ctx.Deadline()
 		require.True(t, hasDeadline)
 		require.ErrorIs(t, ctx.Err(), context.Canceled)

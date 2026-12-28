@@ -2,7 +2,6 @@ package repository
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,7 +9,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/ya-lobur/go-url-shortener/internal/model"
 )
 
@@ -27,18 +28,18 @@ func uniqueViolation(err error, constraint string) bool {
 
 // PostgresStorage persists URL mappings in PostgreSQL.
 type PostgresStorage struct {
-	db *sql.DB
+	pool *pgxpool.Pool
 }
 
-func NewPostgresStorage(db *sql.DB) *PostgresStorage {
-	return &PostgresStorage{db: db}
+func NewPostgresStorage(pool *pgxpool.Pool) *PostgresStorage {
+	return &PostgresStorage{pool: pool}
 }
 
 func (s *PostgresStorage) Save(ctx context.Context, id, originalURL string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, postgresQueryTimeout)
 	defer cancel()
 
-	_, err := s.db.ExecContext(ctx, `
+	_, err := s.pool.Exec(ctx, `
 		INSERT INTO short_urls (short_id, original_url)
 		VALUES ($1, $2)
 	`, id, originalURL)
@@ -49,7 +50,7 @@ func (s *PostgresStorage) Save(ctx context.Context, id, originalURL string) (boo
 		return false, nil
 	case uniqueViolation(err, originalURLIndex):
 		var existingID string
-		err := s.db.QueryRowContext(ctx, `
+		err := s.pool.QueryRow(ctx, `
 			SELECT short_id FROM short_urls WHERE original_url = $1
 		`, originalURL).Scan(&existingID)
 		if err != nil {
@@ -73,14 +74,19 @@ func (s *PostgresStorage) SaveBatch(ctx context.Context, mappings []model.URLMap
 		originalURLs[i] = mapping.OriginalURL
 	}
 
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return nil, false, fmt.Errorf("begin URL batch transaction: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() {
+		// Rollback must release the pooled connection even if the request was canceled.
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postgresQueryTimeout)
+		defer cancel()
+		_ = tx.Rollback(rollbackCtx)
+	}()
 
 	// Choose the first candidate ID per original URL and process URL keys in a consistent order.
-	_, err = tx.ExecContext(ctx, `
+	_, err = tx.Exec(ctx, `
 		INSERT INTO short_urls (short_id, original_url)
 		SELECT DISTINCT ON (original_url) short_id, original_url
 		FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS batch(short_id, original_url, position)
@@ -95,7 +101,7 @@ func (s *PostgresStorage) SaveBatch(ctx context.Context, mappings []model.URLMap
 	}
 
 	// Use a fresh snapshot to read IDs committed by a concurrent insert that caused DO NOTHING.
-	rows, err := tx.QueryContext(ctx, `
+	rows, err := tx.Query(ctx, `
 		SELECT urls.short_id
 		FROM unnest($1::text[]) WITH ORDINALITY AS batch(original_url, position)
 		JOIN short_urls AS urls USING (original_url)
@@ -120,7 +126,7 @@ func (s *PostgresStorage) SaveBatch(ctx context.Context, mappings []model.URLMap
 	if len(ids) != len(mappings) {
 		return nil, false, fmt.Errorf("read saved IDs for URL batch: got %d IDs for %d URLs", len(ids), len(mappings))
 	}
-	if err := tx.Commit(); err != nil {
+	if err := tx.Commit(ctx); err != nil {
 		return nil, false, fmt.Errorf("commit URL batch: %w", err)
 	}
 	return ids, true, nil
@@ -136,12 +142,12 @@ func (s *PostgresStorage) Get(ctx context.Context, id string) (string, bool, err
 	defer cancel()
 
 	var originalURL string
-	err := s.db.QueryRowContext(ctx, `
+	err := s.pool.QueryRow(ctx, `
 		SELECT original_url
 		FROM short_urls
 		WHERE short_id = $1
 	`, id).Scan(&originalURL)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
 	if err != nil {

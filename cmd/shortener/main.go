@@ -2,13 +2,14 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/ya-lobur/go-url-shortener/migrations"
 	"go.uber.org/zap"
 
@@ -20,17 +21,22 @@ import (
 	"github.com/ya-lobur/go-url-shortener/internal/service"
 )
 
-const migrationTimeout = 30 * time.Second
+const (
+	migrationTimeout = 30 * time.Second
+	shutdownTimeout  = 5 * time.Second
+)
 
 func main() {
 	cfg := config.Parse()
-	if err := run(cfg); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, cfg); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(cfg config.Config) error {
+func run(ctx context.Context, cfg config.Config) error {
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("invalid configuration: %w", err)
 	}
@@ -44,21 +50,21 @@ func run(cfg config.Config) error {
 	var pinger handler.DatabasePinger
 	switch {
 	case cfg.Database.DSN != "":
-		db, err := sql.Open("pgx", cfg.Database.DSN)
+		pool, err := pgxpool.New(ctx, cfg.Database.DSN)
 		if err != nil {
 			// A driver configuration error may contain credentials from the DSN.
 			return fmt.Errorf("initialize PostgreSQL pool: check DATABASE_DSN or -d")
 		}
-		defer db.Close()
+		defer pool.Close()
 
-		ctx, cancel := context.WithTimeout(context.Background(), migrationTimeout)
-		err = migrations.Up(ctx, db)
+		migrationCtx, cancel := context.WithTimeout(ctx, migrationTimeout)
+		err = migrations.Up(migrationCtx, pool)
 		cancel()
 		if err != nil {
 			return fmt.Errorf("apply PostgreSQL migrations: %w", err)
 		}
-		storage = repository.NewPostgresStorage(db)
-		pinger = db
+		storage = repository.NewPostgresStorage(pool)
+		pinger = pool
 	case cfg.Storage.FilePath != "":
 		fileStorage, err := repository.NewFileStorage(cfg.Storage.FilePath)
 		if err != nil {
@@ -70,6 +76,26 @@ func run(cfg config.Config) error {
 	}
 
 	router := handler.New(service.New(storage), pinger, cfg.Handler, log)
+	server := &http.Server{
+		Addr:    cfg.HTTP.RunAddr,
+		Handler: middleware.RequestLogger(log)(router),
+	}
 	log.Info("Starting server", zap.String("address", cfg.HTTP.RunAddr))
-	return http.ListenAndServe(cfg.HTTP.RunAddr, middleware.RequestLogger(log)(router))
+	serverErr := make(chan error, 1)
+	go func() {
+		serverErr <- server.ListenAndServe()
+	}()
+
+	select {
+	case err := <-serverErr:
+		return err
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			_ = server.Close()
+			return fmt.Errorf("shut down HTTP server: %w", err)
+		}
+		return nil
+	}
 }
