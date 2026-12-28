@@ -54,11 +54,10 @@ go install github.com/pressly/goose/v3/cmd/goose@v3.30.2
 
 ### Создать миграцию
 
-Флаг `-s` присваивает файлу следующий порядковый номер. Например, после `00001_create_short_urls.sql`
-следующая команда создаст `migrations/00002_add_label_to_short_urls.sql`.
+Флаг `-s` присваивает новой миграции следующий порядковый номер.
 
 ```sh
-goose -dir migrations -s create add_label_to_short_urls sql
+goose -dir migrations -s create create_short_urls sql
 ```
 
 Заполните секцию `Up` SQL-командами для применения изменения, а `Down` — командами для его отката.
@@ -76,11 +75,11 @@ ALTER TABLE short_urls DROP COLUMN label;
 
 ### Применить миграции (`up`)
 
-Для ручной проверки запустите локальный PostgreSQL и один раз создайте отдельную тестовую базу.
+Для ручной проверки запустите локальный PostgreSQL. При инициализации Compose создаёт базу `shortener`
+по значению `POSTGRES_DB`.
 
 ```sh
 make db-up
-docker compose exec -T postgres createdb -U shortener shortener
 migration_dsn='postgres://shortener:shortener@127.0.0.1:5432/shortener?sslmode=disable'
 ```
 
@@ -97,13 +96,16 @@ goose -dir migrations postgres "$migration_dsn" status
 `down` выполняет секцию `Down` последней применённой миграции. Для отката нескольких миграций
 используйте `down-to <версия>`. Указанная версия останется применённой.
 
+Для проверки отката укажите в `rollback_dsn` DSN отдельной тестовой базы и сначала примените к ней миграции.
+
 ```sh
-goose -dir migrations postgres "$migration_dsn" down
-goose -dir migrations postgres "$migration_dsn" status
+goose -dir migrations postgres "$rollback_dsn" up
+goose -dir migrations postgres "$rollback_dsn" down
+goose -dir migrations postgres "$rollback_dsn" status
 ```
 
 **Откат `00001_create_short_urls.sql` удаляет таблицу `short_urls` вместе со всеми ссылками.**
-Проверяйте откат на отдельной тестовой базе. Повторный `up` применит откатанные миграции заново.
+Повторный `up` применит откатанные миграции заново.
 Запуск сокращателя с DSN этой базы сделает то же самое для миграций, встроенных в бинарник.
 
 ## Обновление шаблона
