@@ -16,6 +16,9 @@
 2. При пустом DSN непустой `FILE_STORAGE_PATH` или `-f` включает JSON-файл. Например, `go run ./cmd/shortener -f shortener-storage.json`.
 3. При пустых DSN и пути `go run ./cmd/shortener` хранит ссылки в памяти до перезапуска.
 
+`make run` запускает сервис с пустым DSN по умолчанию. Чтобы хранить ссылки в файле, задайте
+`make run FILE_STORAGE_PATH=shortener-storage.json`.
+
 ### Локальный запуск с PostgreSQL
 
 Из корня проекта запустите PostgreSQL из локального образа:
@@ -24,18 +27,20 @@
 docker compose up -d --wait postgres
 ```
 
-Передайте DSN через флаг:
+Укажите DSN при запуске:
 
 ```sh
-go run ./cmd/shortener -d 'postgres://shortener:shortener@127.0.0.1:5432/shortener?sslmode=disable'
+make run DSN='postgres://shortener:shortener@127.0.0.1:5432/shortener?sslmode=disable'
 ```
 
-Тот же DSN можно передать через `DATABASE_DSN`. База данных должна существовать к моменту запуска.
+Тот же DSN можно передать через `DATABASE_DSN` или флаг `-d` при прямом запуске сервиса.
+База данных должна существовать к моменту запуска.
 Если подключиться к ней или применить миграции не удалось, сервис завершится с ошибкой.
 
 В другом терминале проверьте подключение командой `curl -i http://localhost:8080/ping`.
-Запущенный сервер возвращает `200 OK`, когда проверка проходит, и `500 Internal Server Error`,
-когда база недоступна или DSN пуст.
+При доступной базе `GET /ping` возвращает `200 OK`. При ошибке подключения сервер записывает причину
+в журнал и возвращает `500 Internal Server Error`. В режимах памяти и JSON-файла `GET /ping`
+возвращает `200 OK` без обращения к PostgreSQL.
 
 ## Миграции PostgreSQL с Goose
 

@@ -1,7 +1,7 @@
 services:
   postgres:
     image: postgres:17.11-bookworm
-    pull_policy: never
+    pull_policy: missing
     environment:
       POSTGRES_USER: shortener
       POSTGRES_PASSWORD: shortener

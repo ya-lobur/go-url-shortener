@@ -2,7 +2,7 @@
 
 RUN_ADDR ?= localhost:8080
 BASE_URL ?= http://localhost:8080
-export DSN ?= postgres://shortener:shortener@127.0.0.1:5432/shortener?sslmode=disable
+export DSN
 
 .PHONY: help build run db-up db-stop mocks fmt test vet check
 
@@ -22,8 +22,9 @@ help:
 		'  make run RUN_ADDR=localhost:8888' \
 		'  make run BASE_URL=http://localhost:8000' \
 		'  make run RUN_ADDR=localhost:8888 BASE_URL=http://localhost:8000' \
-		'  make run DSN=postgres://shortener:shortener@127.0.0.1:5432/shortener?sslmode=disable' \
-		'  DATABASE_DSN имеет приоритет над DSN'
+		"  make run DSN='postgres://shortener:shortener@127.0.0.1:5432/shortener?sslmode=disable'" \
+		'  DATABASE_DSN имеет приоритет над DSN' \
+		'  При пустом DSN используется файл из FILE_STORAGE_PATH или память, если путь не задан'
 
 build:
 	go build -o cmd/shortener/shortener ./cmd/shortener
