@@ -71,27 +71,39 @@ func TestShortenReturnsExistingIDOnURLConflict(t *testing.T) {
 }
 
 func TestConcurrentShorten(t *testing.T) {
+	const requests = 100
+	type result struct {
+		id  string
+		err error
+	}
+
 	s := service.New(repository.NewMemoryStorage())
 	var wg sync.WaitGroup
-	ids := make(chan string, 100)
-	for range 100 {
+	results := make(chan result, requests)
+	for range requests {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			id, err := s.Shorten(t.Context(), "https://example.com/")
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			ids <- id
+			results <- result{id: id, err: err}
 		}()
 	}
 	wg.Wait()
-	close(ids)
-	seen := make(map[string]bool)
-	for id := range ids {
-		require.False(t, seen[id])
-		seen[id] = true
+	close(results)
+
+	created, conflicts := 0, 0
+	seen := make(map[string]struct{})
+	for result := range results {
+		require.NotEmpty(t, result.id)
+		seen[result.id] = struct{}{}
+		if result.err == nil {
+			created++
+		} else {
+			require.ErrorIs(t, result.err, service.ErrURLAlreadyExists)
+			conflicts++
+		}
 	}
-	require.Len(t, seen, 100)
+	require.Equal(t, 1, created)
+	require.Equal(t, requests-1, conflicts)
+	require.Len(t, seen, 1)
 }

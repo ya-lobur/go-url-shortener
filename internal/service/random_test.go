@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -12,8 +13,8 @@ import (
 
 func TestRandomIDFormat(t *testing.T) {
 	s := New(repository.NewMemoryStorage())
-	for range 100 {
-		id, err := s.Shorten(t.Context(), "https://example.com/")
+	for i := range 100 {
+		id, err := s.Shorten(t.Context(), fmt.Sprintf("https://example.com/%d", i))
 		require.NoError(t, err)
 		require.Regexp(t, `^[0-9a-zA-Z]{8}$`, id)
 	}

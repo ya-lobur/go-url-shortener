@@ -24,10 +24,11 @@ type fileRecord struct {
 
 // FileStorage keeps a JSON snapshot on disk and an in-memory index for lookups.
 type FileStorage struct {
-	mu      sync.RWMutex
-	path    string
-	records []fileRecord
-	urls    map[string]string
+	mu            sync.RWMutex
+	path          string
+	records       []fileRecord
+	urls          map[string]string
+	idsByOriginal map[string]string
 }
 
 func NewFileStorage(path string) (*FileStorage, error) {
@@ -35,7 +36,11 @@ func NewFileStorage(path string) (*FileStorage, error) {
 		return nil, errors.New("file storage path is empty")
 	}
 
-	storage := &FileStorage{path: path, urls: make(map[string]string)}
+	storage := &FileStorage{
+		path:          path,
+		urls:          make(map[string]string),
+		idsByOriginal: make(map[string]string),
+	}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return storage, nil
@@ -61,13 +66,23 @@ func NewFileStorage(path string) (*FileStorage, error) {
 		if _, exists := storage.urls[record.ShortURL]; exists {
 			return nil, fmt.Errorf("decode URL storage %q: duplicate short ID %q", path, record.ShortURL)
 		}
+		if _, exists := storage.idsByOriginal[record.OriginalURL]; exists {
+			return nil, fmt.Errorf("decode URL storage %q: record %d has a duplicate original URL", path, i+1)
+		}
 		storage.urls[record.ShortURL] = record.OriginalURL
+		storage.idsByOriginal[record.OriginalURL] = record.ShortURL
 	}
 	return storage, nil
 }
 
-func (s *FileStorage) Save(ctx context.Context, id, originalURL string) (bool, error) {
-	ids, err := s.SaveBatch(ctx, []model.URLMapping{{ID: id, OriginalURL: originalURL}})
+func (s *FileStorage) Save(_ context.Context, id, originalURL string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if existingID, exists := s.idsByOriginal[originalURL]; exists {
+		return false, &model.URLAlreadyExistsError{ID: existingID}
+	}
+	ids, err := s.saveBatchLocked([]model.URLMapping{{ID: id, OriginalURL: originalURL}})
 	return ids != nil, err
 }
 
@@ -79,15 +94,25 @@ func (s *FileStorage) SaveBatch(_ context.Context, mappings []model.URLMapping) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if hasIDConflict(s.urls, mappings) {
+	return s.saveBatchLocked(mappings)
+}
+
+func (s *FileStorage) saveBatchLocked(mappings []model.URLMapping) ([]string, error) {
+	ids, newMappings := planBatch(s.urls, s.idsByOriginal, mappings)
+	if ids == nil {
 		return nil, nil
 	}
-
-	records := slices.Grow(s.records, len(mappings))
 	for _, mapping := range mappings {
 		if mapping.ID == "" || mapping.OriginalURL == "" || !utf8.ValidString(mapping.ID) || !utf8.ValidString(mapping.OriginalURL) {
 			return nil, errors.New("short ID and original URL must be non-empty UTF-8 strings")
 		}
+	}
+	if len(newMappings) == 0 {
+		return ids, nil
+	}
+
+	records := slices.Grow(s.records, len(newMappings))
+	for _, mapping := range newMappings {
 		records = append(records, fileRecord{
 			UUID:        rand.Text(),
 			ShortURL:    mapping.ID,
@@ -99,10 +124,9 @@ func (s *FileStorage) SaveBatch(_ context.Context, mappings []model.URLMapping) 
 	}
 
 	s.records = records
-	ids := make([]string, len(mappings))
-	for i, mapping := range mappings {
+	for _, mapping := range newMappings {
 		s.urls[mapping.ID] = mapping.OriginalURL
-		ids[i] = mapping.ID
+		s.idsByOriginal[mapping.OriginalURL] = mapping.ID
 	}
 	return ids, nil
 }

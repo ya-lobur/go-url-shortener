@@ -23,9 +23,10 @@ var errIDAttemptsExhausted = errors.New("URL identifier generation attempts exha
 // Storage stores URL mappings by short ID.
 type Storage interface {
 	// Save atomically inserts a mapping and returns false, nil if the ID is occupied.
-	// A duplicate original URL can be reported as a *model.URLAlreadyExistsError.
+	// A duplicate original URL is reported as a *model.URLAlreadyExistsError.
 	Save(ctx context.Context, id, originalURL string) (bool, error)
 	// SaveBatch stores the mappings atomically and returns their IDs in input order.
+	// Repeated original URLs share the previously stored or first newly assigned ID.
 	// An ID collision leaves storage unchanged and returns nil, nil.
 	SaveBatch(ctx context.Context, mappings []model.URLMapping) ([]string, error)
 	// Get returns an empty string, false, and nil if the ID does not exist.

@@ -354,6 +354,62 @@ func TestHandler_ShortenJSONInvalidMethod(t *testing.T) {
 	}
 }
 
+func TestHandler_ShortenDuplicates(t *testing.T) {
+	file, err := repository.NewFileStorage(filepath.Join(t.TempDir(), "urls.json"))
+	require.NoError(t, err)
+	for _, backend := range []struct {
+		name    string
+		storage service.Storage
+	}{
+		{"memory", repository.NewMemoryStorage()},
+		{"file", file},
+	} {
+		t.Run(backend.name, func(t *testing.T) {
+			const baseURL = "https://short.example"
+			const oldURL = "https://example.com/old"
+			const newURL = "https://example.com/new"
+			h := handler.New(service.New(backend.storage), nil, config.HandlerConfig{BaseURL: baseURL}, zap.NewNop())
+			post := func(path, contentType, body string) *httptest.ResponseRecorder {
+				r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+				r.Header.Set("Content-Type", contentType)
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, r)
+				return w
+			}
+
+			created := post("/", "text/plain", oldURL)
+			require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
+			oldShortURL := created.Body.String()
+			require.NotEmpty(t, oldShortURL)
+			conflict := post("/api/shorten", "application/json", fmt.Sprintf(`{"url":%q}`, oldURL))
+			require.Equal(t, http.StatusConflict, conflict.Code, conflict.Body.String())
+			require.JSONEq(t, fmt.Sprintf(`{"result":%q}`, oldShortURL), conflict.Body.String())
+
+			batch := post("/api/shorten/batch", "application/json", fmt.Sprintf(`[
+				{"correlation_id":"3","original_url":%q},
+				{"correlation_id":"1","original_url":%q},
+				{"correlation_id":"2","original_url":%q}
+			]`, newURL, oldURL, newURL))
+			require.Equal(t, http.StatusCreated, batch.Code, batch.Body.String())
+			type batchItem struct {
+				CorrelationID string `json:"correlation_id"`
+				ShortURL      string `json:"short_url"`
+			}
+			var items []batchItem
+			require.NoError(t, json.Unmarshal(batch.Body.Bytes(), &items))
+			require.Len(t, items, 3)
+			newShortURL := items[0].ShortURL
+			require.NotEmpty(t, newShortURL)
+			require.NotEqual(t, oldShortURL, newShortURL)
+			require.Equal(t, []batchItem{{"3", newShortURL}, {"1", oldShortURL}, {"2", newShortURL}}, items)
+
+			conflict = post("/", "text/plain", newURL)
+			require.Equal(t, http.StatusConflict, conflict.Code, conflict.Body.String())
+			require.Equal(t, newShortURL, conflict.Body.String())
+		})
+	}
+}
+
 func TestHandler_ShortenBatchRedirects(t *testing.T) {
 	file, err := repository.NewFileStorage(filepath.Join(t.TempDir(), "urls.json"))
 	require.NoError(t, err)

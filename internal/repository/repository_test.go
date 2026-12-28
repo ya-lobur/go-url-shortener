@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/ya-lobur/go-url-shortener/internal/model"
 	"github.com/ya-lobur/go-url-shortener/internal/repository"
+	"github.com/ya-lobur/go-url-shortener/internal/service"
 )
 
 func TestSaveDoesNotOverwrite(t *testing.T) {
@@ -26,11 +27,19 @@ func TestSaveDoesNotOverwrite(t *testing.T) {
 
 func TestFileStorageRestoresAndExtendsSnapshot(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "storage.json")
+	const firstURL = "https://first.example/"
 	initial := `[{"uuid":"1","short_url":"first","original_url":"https://first.example/"}]`
 	require.NoError(t, os.WriteFile(path, []byte(initial), 0o600))
 
 	storage, err := repository.NewFileStorage(path)
 	require.NoError(t, err)
+
+	ids, err := storage.SaveBatch(t.Context(), []model.URLMapping{{ID: "unused", OriginalURL: firstURL}})
+	require.NoError(t, err)
+	require.Equal(t, []string{"first"}, ids)
+	unchanged, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, initial, string(unchanged))
 
 	saved, err := storage.Save(t.Context(), "first", "https://another.example/")
 	require.NoError(t, err)
@@ -44,11 +53,68 @@ func TestFileStorageRestoresAndExtendsSnapshot(t *testing.T) {
 	original, found, err := restored.Get(t.Context(), "first")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, "https://first.example/", original)
+	require.Equal(t, firstURL, original)
 	original, found, err = restored.Get(t.Context(), "second")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, "https://second.example/", original)
+	saved, err = restored.Save(t.Context(), "unused", firstURL)
+	require.False(t, saved)
+	var conflict *model.URLAlreadyExistsError
+	require.ErrorAs(t, err, &conflict)
+	require.Equal(t, "first", conflict.ID)
+}
+
+func TestFileStorageRejectsDuplicateOriginalURLs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "storage.json")
+	snapshot := `[
+		{"uuid":"1","short_url":"first","original_url":"https://first.example/"},
+		{"uuid":"2","short_url":"second","original_url":"https://first.example/"}
+	]`
+	require.NoError(t, os.WriteFile(path, []byte(snapshot), 0o600))
+	_, err := repository.NewFileStorage(path)
+	require.ErrorContains(t, err, "record 2 has a duplicate original URL")
+}
+
+func TestSaveBatchReusesIDsAndRejectsCollisions(t *testing.T) {
+	file, err := repository.NewFileStorage(filepath.Join(t.TempDir(), "storage.json"))
+	require.NoError(t, err)
+	for _, backend := range []struct {
+		name    string
+		storage service.Storage
+	}{
+		{"memory", repository.NewMemoryStorage()},
+		{"file", file},
+	} {
+		t.Run(backend.name, func(t *testing.T) {
+			const oldURL = "https://old.example/"
+			first := model.URLMapping{ID: "first", OriginalURL: "https://first.example/"}
+			second := model.URLMapping{ID: "second", OriginalURL: "https://second.example/"}
+			saved, err := backend.storage.Save(t.Context(), "occupied", oldURL)
+			require.NoError(t, err)
+			require.True(t, saved)
+
+			for _, conflictingID := range []string{"occupied", "first"} {
+				ids, err := backend.storage.SaveBatch(t.Context(), []model.URLMapping{
+					first, {ID: conflictingID, OriginalURL: second.OriginalURL},
+				})
+				require.NoError(t, err)
+				require.Nil(t, ids)
+				_, found, err := backend.storage.Get(t.Context(), first.ID)
+				require.NoError(t, err)
+				require.False(t, found)
+			}
+
+			ids, err := backend.storage.SaveBatch(t.Context(), []model.URLMapping{
+				first,
+				{ID: second.ID, OriginalURL: oldURL},
+				{ID: "occupied", OriginalURL: first.OriginalURL},
+				second,
+			})
+			require.NoError(t, err)
+			require.Equal(t, []string{"first", "occupied", "first", "second"}, ids)
+		})
+	}
 }
 
 func TestFileStorageFailedBatchCanBeRetried(t *testing.T) {
