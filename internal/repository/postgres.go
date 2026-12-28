@@ -73,8 +73,6 @@ func (s *PostgresStorage) SaveBatch(ctx context.Context, mappings []model.URLMap
 		originalURLs[i] = mapping.OriginalURL
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, postgresQueryTimeout)
-	defer cancel()
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, fmt.Errorf("begin URL batch transaction: %w", err)
