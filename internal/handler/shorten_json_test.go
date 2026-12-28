@@ -37,7 +37,7 @@ func TestHandler_ShortenJSON(t *testing.T) {
 		{"extra_fields_and_whitespace", " {\"url\":\"https://example.com/search?q=go&lang=en\",\"extra\":true} \n\t", "application/json", "http://localhost:8080", "http://localhost:8080/abc123"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			stub := &serviceStub{id: "abc123"}
+			stub := &serviceStub{id: "abc123", created: true}
 			r := httptest.NewRequest(http.MethodPost, "/api/shorten", strings.NewReader(tt.body))
 			r.Header.Set("Content-Type", tt.contentType)
 			w := httptest.NewRecorder()
@@ -140,7 +140,7 @@ func TestHandler_RequestBodyLimit(t *testing.T) {
 						r.Header.Set("Content-Encoding", encoding)
 					}
 					w := httptest.NewRecorder()
-					stub := &serviceStub{id: "abc123", original: originalURL, found: true}
+					stub := &serviceStub{id: "abc123", created: true, original: originalURL, found: true}
 					handler.New(stub, nil, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, r)
 
 					assert.Equal(t, size.status, w.Code)
@@ -207,7 +207,7 @@ func TestHandler_ShortenJSONWriteError(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/api/shorten", strings.NewReader(`{"url":"https://example.com"}`))
 	r.Header.Set("Content-Type", "application/json")
 	w := &jsonFailingWriter{ResponseRecorder: httptest.NewRecorder()}
-	handler.New(&serviceStub{id: "abc123"}, nil, config.HandlerConfig{}, zap.New(core)).ServeHTTP(w, r)
+	handler.New(&serviceStub{id: "abc123", created: true}, nil, config.HandlerConfig{}, zap.New(core)).ServeHTTP(w, r)
 	assert.Equal(t, []int{http.StatusCreated}, w.statuses)
 	require.Equal(t, 1, logs.Len())
 	assert.Equal(t, "response write failure", logs.All()[0].ContextMap()["error"])
@@ -367,6 +367,7 @@ func TestHandler_ShortenDuplicates(t *testing.T) {
 		t.Run(backend.name, func(t *testing.T) {
 			const baseURL = "https://short.example"
 			const oldURL = "https://example.com/old"
+			const jsonURL = "https://example.com/json"
 			const newURL = "https://example.com/new"
 			h := handler.New(service.New(backend.storage), nil, config.HandlerConfig{BaseURL: baseURL}, zap.NewNop())
 			post := func(path, contentType, body string) *httptest.ResponseRecorder {
@@ -384,6 +385,17 @@ func TestHandler_ShortenDuplicates(t *testing.T) {
 			conflict := post("/api/shorten", "application/json", fmt.Sprintf(`{"url":%q}`, oldURL))
 			require.Equal(t, http.StatusConflict, conflict.Code, conflict.Body.String())
 			require.JSONEq(t, fmt.Sprintf(`{"result":%q}`, oldShortURL), conflict.Body.String())
+
+			created = post("/api/shorten", "application/json", fmt.Sprintf(`{"url":%q}`, jsonURL))
+			require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
+			var result struct {
+				ShortURL string `json:"result"`
+			}
+			require.NoError(t, json.Unmarshal(created.Body.Bytes(), &result))
+			require.NotEmpty(t, result.ShortURL)
+			conflict = post("/", "text/plain", jsonURL)
+			require.Equal(t, http.StatusConflict, conflict.Code, conflict.Body.String())
+			require.Equal(t, result.ShortURL, conflict.Body.String())
 
 			batch := post("/api/shorten/batch", "application/json", fmt.Sprintf(`[
 				{"correlation_id":"3","original_url":%q},

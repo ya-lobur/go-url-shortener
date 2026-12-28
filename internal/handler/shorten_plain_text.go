@@ -1,12 +1,10 @@
 package handler
 
 import (
-	"errors"
 	"io"
 	"mime"
 	"net/http"
 
-	"github.com/ya-lobur/go-url-shortener/internal/service"
 	"go.uber.org/zap"
 )
 
@@ -23,13 +21,14 @@ func (h *Handler) shortenPlainText(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, err := h.service.Shorten(r.Context(), string(body))
-	status := http.StatusCreated
-	if errors.Is(err, service.ErrURLAlreadyExists) {
-		status = http.StatusConflict
-	} else if err != nil {
+	id, created, err := h.service.Shorten(r.Context(), string(body))
+	if err != nil {
 		h.writeShortenError(w, err)
 		return
+	}
+	status := http.StatusCreated
+	if !created {
+		status = http.StatusConflict
 	}
 	w.Header().Set("Content-Type", "text/plain")
 	w.WriteHeader(status)

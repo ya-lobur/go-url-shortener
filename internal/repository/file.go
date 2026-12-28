@@ -82,13 +82,13 @@ func (s *FileStorage) Save(_ context.Context, id, originalURL string) (bool, err
 	if existingID, exists := s.idsByOriginal[originalURL]; exists {
 		return false, &model.URLAlreadyExistsError{ID: existingID}
 	}
-	ids, err := s.saveBatchLocked([]model.URLMapping{{ID: id, OriginalURL: originalURL}})
-	return ids != nil, err
+	_, ok, err := s.saveBatchLocked([]model.URLMapping{{ID: id, OriginalURL: originalURL}})
+	return ok, err
 }
 
-func (s *FileStorage) SaveBatch(_ context.Context, mappings []model.URLMapping) ([]string, error) {
+func (s *FileStorage) SaveBatch(_ context.Context, mappings []model.URLMapping) ([]string, bool, error) {
 	if len(mappings) == 0 {
-		return []string{}, nil
+		return []string{}, true, nil
 	}
 
 	s.mu.Lock()
@@ -97,18 +97,18 @@ func (s *FileStorage) SaveBatch(_ context.Context, mappings []model.URLMapping) 
 	return s.saveBatchLocked(mappings)
 }
 
-func (s *FileStorage) saveBatchLocked(mappings []model.URLMapping) ([]string, error) {
-	ids, newMappings := planBatch(s.urls, s.idsByOriginal, mappings)
-	if ids == nil {
-		return nil, nil
+func (s *FileStorage) saveBatchLocked(mappings []model.URLMapping) ([]string, bool, error) {
+	ids, newMappings, ok := planBatch(s.urls, s.idsByOriginal, mappings)
+	if !ok {
+		return nil, false, nil
 	}
 	for _, mapping := range mappings {
 		if mapping.ID == "" || mapping.OriginalURL == "" || !utf8.ValidString(mapping.ID) || !utf8.ValidString(mapping.OriginalURL) {
-			return nil, errors.New("short ID and original URL must be non-empty UTF-8 strings")
+			return nil, false, errors.New("short ID and original URL must be non-empty UTF-8 strings")
 		}
 	}
 	if len(newMappings) == 0 {
-		return ids, nil
+		return ids, true, nil
 	}
 
 	records := slices.Grow(s.records, len(newMappings))
@@ -120,7 +120,7 @@ func (s *FileStorage) saveBatchLocked(mappings []model.URLMapping) ([]string, er
 		})
 	}
 	if err := writeSnapshot(s.path, records); err != nil {
-		return nil, fmt.Errorf("save URL storage %q: %w", s.path, err)
+		return nil, false, fmt.Errorf("save URL storage %q: %w", s.path, err)
 	}
 
 	s.records = records
@@ -128,7 +128,7 @@ func (s *FileStorage) saveBatchLocked(mappings []model.URLMapping) ([]string, er
 		s.urls[mapping.ID] = mapping.OriginalURL
 		s.idsByOriginal[mapping.OriginalURL] = mapping.ID
 	}
-	return ids, nil
+	return ids, true, nil
 }
 
 func (s *FileStorage) Get(_ context.Context, id string) (string, bool, error) {

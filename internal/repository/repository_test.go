@@ -34,8 +34,9 @@ func TestFileStorageRestoresAndExtendsSnapshot(t *testing.T) {
 	storage, err := repository.NewFileStorage(path)
 	require.NoError(t, err)
 
-	ids, err := storage.SaveBatch(t.Context(), []model.URLMapping{{ID: "unused", OriginalURL: firstURL}})
+	ids, ok, err := storage.SaveBatch(t.Context(), []model.URLMapping{{ID: "unused", OriginalURL: firstURL}})
 	require.NoError(t, err)
+	require.True(t, ok)
 	require.Equal(t, []string{"first"}, ids)
 	unchanged, err := os.ReadFile(path)
 	require.NoError(t, err)
@@ -76,6 +77,26 @@ func TestFileStorageRejectsDuplicateOriginalURLs(t *testing.T) {
 	require.ErrorContains(t, err, "record 2 has a duplicate original URL")
 }
 
+func TestSaveEmptyBatchSucceeds(t *testing.T) {
+	file, err := repository.NewFileStorage(filepath.Join(t.TempDir(), "storage.json"))
+	require.NoError(t, err)
+	for _, backend := range []struct {
+		name    string
+		storage service.Storage
+	}{
+		{"memory", repository.NewMemoryStorage()},
+		{"file", file},
+		{"postgres", repository.NewPostgresStorage(nil)},
+	} {
+		t.Run(backend.name, func(t *testing.T) {
+			ids, ok, err := backend.storage.SaveBatch(t.Context(), nil)
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.Empty(t, ids)
+		})
+	}
+}
+
 func TestSaveBatchReusesIDsAndRejectsCollisions(t *testing.T) {
 	file, err := repository.NewFileStorage(filepath.Join(t.TempDir(), "storage.json"))
 	require.NoError(t, err)
@@ -95,23 +116,25 @@ func TestSaveBatchReusesIDsAndRejectsCollisions(t *testing.T) {
 			require.True(t, saved)
 
 			for _, conflictingID := range []string{"occupied", "first"} {
-				ids, err := backend.storage.SaveBatch(t.Context(), []model.URLMapping{
+				ids, ok, err := backend.storage.SaveBatch(t.Context(), []model.URLMapping{
 					first, {ID: conflictingID, OriginalURL: second.OriginalURL},
 				})
 				require.NoError(t, err)
+				require.False(t, ok)
 				require.Nil(t, ids)
 				_, found, err := backend.storage.Get(t.Context(), first.ID)
 				require.NoError(t, err)
 				require.False(t, found)
 			}
 
-			ids, err := backend.storage.SaveBatch(t.Context(), []model.URLMapping{
+			ids, ok, err := backend.storage.SaveBatch(t.Context(), []model.URLMapping{
 				first,
 				{ID: second.ID, OriginalURL: oldURL},
 				{ID: "occupied", OriginalURL: first.OriginalURL},
 				second,
 			})
 			require.NoError(t, err)
+			require.True(t, ok)
 			require.Equal(t, []string{"first", "occupied", "first", "second"}, ids)
 		})
 	}
@@ -127,8 +150,9 @@ func TestFileStorageFailedBatchCanBeRetried(t *testing.T) {
 		{ID: "first", OriginalURL: "https://example.com/first"},
 		{ID: "second", OriginalURL: "https://example.com/second"},
 	}
-	ids, err := storage.SaveBatch(t.Context(), mappings)
+	ids, ok, err := storage.SaveBatch(t.Context(), mappings)
 	require.ErrorIs(t, err, os.ErrNotExist)
+	require.False(t, ok)
 	require.Nil(t, ids)
 	for _, mapping := range mappings {
 		_, found, err := storage.Get(t.Context(), mapping.ID)
@@ -137,8 +161,9 @@ func TestFileStorageFailedBatchCanBeRetried(t *testing.T) {
 	}
 
 	require.NoError(t, os.Mkdir(dir, 0o700))
-	ids, err = storage.SaveBatch(t.Context(), mappings)
+	ids, ok, err = storage.SaveBatch(t.Context(), mappings)
 	require.NoError(t, err)
+	require.True(t, ok)
 	require.Equal(t, []string{"first", "second"}, ids)
 	restored, err := repository.NewFileStorage(path)
 	require.NoError(t, err)

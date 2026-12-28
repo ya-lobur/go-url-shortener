@@ -61,9 +61,9 @@ func (s *PostgresStorage) Save(ctx context.Context, id, originalURL string) (boo
 	}
 }
 
-func (s *PostgresStorage) SaveBatch(ctx context.Context, mappings []model.URLMapping) ([]string, error) {
+func (s *PostgresStorage) SaveBatch(ctx context.Context, mappings []model.URLMapping) ([]string, bool, error) {
 	if len(mappings) == 0 {
-		return []string{}, nil
+		return []string{}, true, nil
 	}
 
 	candidateIDs := make([]string, len(mappings))
@@ -75,7 +75,7 @@ func (s *PostgresStorage) SaveBatch(ctx context.Context, mappings []model.URLMap
 
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
-		return nil, fmt.Errorf("begin URL batch transaction: %w", err)
+		return nil, false, fmt.Errorf("begin URL batch transaction: %w", err)
 	}
 	defer tx.Rollback()
 
@@ -88,10 +88,10 @@ func (s *PostgresStorage) SaveBatch(ctx context.Context, mappings []model.URLMap
 		ON CONFLICT (original_url) DO NOTHING
 	`, candidateIDs, originalURLs)
 	if uniqueViolation(err, shortIDConstraint) {
-		return nil, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("insert URL batch: %w", err)
+		return nil, false, fmt.Errorf("insert URL batch: %w", err)
 	}
 
 	// Use a fresh snapshot to read IDs committed by a concurrent insert that caused DO NOTHING.
@@ -102,7 +102,7 @@ func (s *PostgresStorage) SaveBatch(ctx context.Context, mappings []model.URLMap
 		ORDER BY batch.position
 	`, originalURLs)
 	if err != nil {
-		return nil, fmt.Errorf("read saved IDs for URL batch: %w", err)
+		return nil, false, fmt.Errorf("read saved IDs for URL batch: %w", err)
 	}
 	defer rows.Close()
 
@@ -110,20 +110,20 @@ func (s *PostgresStorage) SaveBatch(ctx context.Context, mappings []model.URLMap
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan saved ID for URL batch: %w", err)
+			return nil, false, fmt.Errorf("scan saved ID for URL batch: %w", err)
 		}
 		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read saved IDs for URL batch: %w", err)
+		return nil, false, fmt.Errorf("read saved IDs for URL batch: %w", err)
 	}
 	if len(ids) != len(mappings) {
-		return nil, fmt.Errorf("read saved IDs for URL batch: got %d IDs for %d URLs", len(ids), len(mappings))
+		return nil, false, fmt.Errorf("read saved IDs for URL batch: got %d IDs for %d URLs", len(ids), len(mappings))
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit URL batch: %w", err)
+		return nil, false, fmt.Errorf("commit URL batch: %w", err)
 	}
-	return ids, nil
+	return ids, true, nil
 }
 
 func (s *PostgresStorage) Get(ctx context.Context, id string) (string, bool, error) {

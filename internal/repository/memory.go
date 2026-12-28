@@ -28,24 +28,28 @@ func (s *MemoryStorage) Save(_ context.Context, id, originalURL string) (bool, e
 	if existingID, exists := s.idsByOriginal[originalURL]; exists {
 		return false, &model.URLAlreadyExistsError{ID: existingID}
 	}
-	ids := s.saveBatchLocked([]model.URLMapping{{ID: id, OriginalURL: originalURL}})
-	return ids != nil, nil
+	_, ok := s.saveBatchLocked([]model.URLMapping{{ID: id, OriginalURL: originalURL}})
+	return ok, nil
 }
 
-func (s *MemoryStorage) SaveBatch(_ context.Context, mappings []model.URLMapping) ([]string, error) {
+func (s *MemoryStorage) SaveBatch(_ context.Context, mappings []model.URLMapping) ([]string, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.saveBatchLocked(mappings), nil
+	ids, ok := s.saveBatchLocked(mappings)
+	return ids, ok, nil
 }
 
-func (s *MemoryStorage) saveBatchLocked(mappings []model.URLMapping) []string {
-	ids, newMappings := planBatch(s.urls, s.idsByOriginal, mappings)
+func (s *MemoryStorage) saveBatchLocked(mappings []model.URLMapping) ([]string, bool) {
+	ids, newMappings, ok := planBatch(s.urls, s.idsByOriginal, mappings)
+	if !ok {
+		return nil, false
+	}
 	for _, mapping := range newMappings {
 		s.urls[mapping.ID] = mapping.OriginalURL
 		s.idsByOriginal[mapping.OriginalURL] = mapping.ID
 	}
-	return ids
+	return ids, true
 }
 
 func (s *MemoryStorage) Get(_ context.Context, id string) (string, bool, error) {

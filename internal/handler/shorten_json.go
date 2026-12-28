@@ -31,13 +31,14 @@ func (h *Handler) shortenJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, err := h.service.Shorten(r.Context(), request.URL)
-	status := http.StatusCreated
-	if errors.Is(err, service.ErrURLAlreadyExists) {
-		status = http.StatusConflict
-	} else if err != nil {
+	id, created, err := h.service.Shorten(r.Context(), request.URL)
+	if err != nil {
 		h.writeShortenError(w, err)
 		return
+	}
+	status := http.StatusCreated
+	if !created {
+		status = http.StatusConflict
 	}
 	h.writeJSONResponse(w, status, shortenJSONResponse{Result: h.baseURL + "/" + id})
 }

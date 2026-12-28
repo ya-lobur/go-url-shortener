@@ -14,8 +14,9 @@ import (
 func TestRandomIDFormat(t *testing.T) {
 	s := New(repository.NewMemoryStorage())
 	for i := range 100 {
-		id, err := s.Shorten(t.Context(), fmt.Sprintf("https://example.com/%d", i))
+		id, created, err := s.Shorten(t.Context(), fmt.Sprintf("https://example.com/%d", i))
 		require.NoError(t, err)
+		require.True(t, created)
 		require.Regexp(t, `^[0-9a-zA-Z]{8}$`, id)
 	}
 }
@@ -34,8 +35,9 @@ func TestCollisionRetry(t *testing.T) {
 		}
 		return "available", nil
 	}
-	id, err := s.Shorten(t.Context(), "https://second.example/")
+	id, created, err := s.Shorten(t.Context(), "https://second.example/")
 	require.NoError(t, err)
+	require.True(t, created)
 	require.Equal(t, "available", id)
 	require.Equal(t, 2, calls)
 	original, found, err := s.Resolve(t.Context(), "occupied")
@@ -55,8 +57,9 @@ func TestCollisionLimit(t *testing.T) {
 	s := New(storage)
 	calls := 0
 	s.generateID = func() (string, error) { calls++; return "occupied", nil }
-	id, err := s.Shorten(t.Context(), "https://second.example/")
+	id, created, err := s.Shorten(t.Context(), "https://second.example/")
 	require.Error(t, err)
+	require.False(t, created)
 	require.Empty(t, id)
 	require.Equal(t, 10, calls)
 }
@@ -109,9 +112,9 @@ func (s *countingStorage) Save(context.Context, string, string) (bool, error) {
 	return false, s.err
 }
 
-func (s *countingStorage) SaveBatch(context.Context, []model.URLMapping) ([]string, error) {
+func (s *countingStorage) SaveBatch(context.Context, []model.URLMapping) ([]string, bool, error) {
 	s.calls++
-	return nil, s.err
+	return nil, false, s.err
 }
 
 func (s *countingStorage) Get(context.Context, string) (string, bool, error) {
@@ -124,8 +127,9 @@ func TestGeneratorFailure(t *testing.T) {
 	failure := errors.New("entropy unavailable")
 	calls := 0
 	s.generateID = func() (string, error) { calls++; return "", failure }
-	id, err := s.Shorten(t.Context(), "https://example.com/")
+	id, created, err := s.Shorten(t.Context(), "https://example.com/")
 	require.ErrorIs(t, err, failure)
+	require.False(t, created)
 	require.Empty(t, id)
 	require.Equal(t, 1, calls)
 	require.Zero(t, storage.calls)
@@ -137,8 +141,9 @@ func TestStorageFailureDoesNotRetry(t *testing.T) {
 	s := New(storage)
 	calls := 0
 	s.generateID = func() (string, error) { calls++; return "abcdefgh", nil }
-	id, err := s.Shorten(t.Context(), "https://example.com/")
+	id, created, err := s.Shorten(t.Context(), "https://example.com/")
 	require.ErrorIs(t, err, failure)
+	require.False(t, created)
 	require.Empty(t, id)
 	require.Equal(t, 1, calls)
 	require.Equal(t, 1, storage.calls)

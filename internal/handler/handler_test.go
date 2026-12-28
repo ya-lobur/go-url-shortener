@@ -4,7 +4,6 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -124,15 +123,16 @@ func TestLoggingMiddleware(t *testing.T) {
 type serviceStub struct {
 	err      error
 	id       string
+	created  bool
 	original string
 	found    bool
 	saved    []string
 	lookedUp []string
 }
 
-func (s *serviceStub) Shorten(_ context.Context, original string) (string, error) {
+func (s *serviceStub) Shorten(_ context.Context, original string) (string, bool, error) {
 	s.saved = append(s.saved, original)
-	return s.id, s.err
+	return s.id, s.created, s.err
 }
 
 func (s *serviceStub) ShortenBatch(_ context.Context, originalURLs []string) ([]string, error) {
@@ -167,7 +167,7 @@ func TestHandler_Shorten(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			storage := &serviceStub{id: "abc123"}
+			storage := &serviceStub{id: "abc123", created: true}
 			request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tt.original))
 			request.Header.Set("Content-Type", tt.contentType)
 			request.Header.Set("Accept-Encoding", "gzip")
@@ -197,7 +197,7 @@ func TestHandler_ShortenExistingURL(t *testing.T) {
 		{"/api/shorten", "application/json", `{"url":"https://example.com/"}`, `{"result":"http://localhost:8080/abc123"}`},
 	} {
 		t.Run(tt.contentType, func(t *testing.T) {
-			s := &serviceStub{id: "abc123", err: fmt.Errorf("shorten URL: %w", service.ErrURLAlreadyExists)}
+			s := &serviceStub{id: "abc123", created: false}
 			r := httptest.NewRequest(http.MethodPost, tt.path, strings.NewReader(tt.requestBody))
 			r.Header.Set("Content-Type", tt.contentType)
 			w := httptest.NewRecorder()

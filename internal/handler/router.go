@@ -16,7 +16,7 @@ const maxRequestBodyBytes = 1 << 20 // 1 MiB after request decompression.
 
 // Service provides URL shortening and resolution for the HTTP handlers.
 type Service interface {
-	Shorten(ctx context.Context, originalURL string) (string, error)
+	Shorten(ctx context.Context, originalURL string) (id string, created bool, err error)
 	ShortenBatch(ctx context.Context, originalURLs []string) ([]string, error)
 	Resolve(ctx context.Context, id string) (string, bool, error)
 }
