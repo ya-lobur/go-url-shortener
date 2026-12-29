@@ -64,8 +64,10 @@ func run(ctx context.Context, cfg config.Config) error {
 
 	router := handler.New(service.New(storage), pinger, cfg.Handler, log)
 	server := &http.Server{
-		Addr:    cfg.HTTP.RunAddr,
-		Handler: middleware.RequestLogger(log)(router),
+		Addr:              cfg.HTTP.RunAddr,
+		Handler:           middleware.RequestLogger(log)(router),
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 	log.Info("Starting server", zap.String("address", cfg.HTTP.RunAddr))
 	serverErr := make(chan error, 1)
