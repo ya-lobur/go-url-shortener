@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -15,15 +19,19 @@ import (
 	"github.com/ya-lobur/go-url-shortener/internal/service"
 )
 
+const shutdownTimeout = 5 * time.Second
+
 func main() {
 	cfg := config.Parse()
-	if err := run(cfg); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, cfg); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(cfg config.Config) error {
+func run(ctx context.Context, cfg config.Config) error {
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("invalid configuration: %w", err)
 	}
@@ -33,12 +41,50 @@ func run(cfg config.Config) error {
 		return fmt.Errorf("initialize logger: %w", err)
 	}
 	defer log.Sync()
-
-	storage, err := repository.NewFileStorage(cfg.Storage.FilePath)
-	if err != nil {
-		return fmt.Errorf("initialize URL storage: %w", err)
+	var storage service.Storage
+	var pinger handler.DatabasePinger
+	switch {
+	case cfg.Database.DSN != "":
+		postgres, err := repository.NewPostgresStorage(ctx, cfg.Database.DSN)
+		if err != nil {
+			return err
+		}
+		defer postgres.Close()
+		storage = postgres
+		pinger = postgres
+	case cfg.Storage.FilePath != "":
+		fileStorage, err := repository.NewFileStorage(cfg.Storage.FilePath)
+		if err != nil {
+			return fmt.Errorf("initialize file storage: %w", err)
+		}
+		storage = fileStorage
+	default:
+		storage = repository.NewMemoryStorage()
 	}
-	router := handler.New(service.New(storage), cfg.Handler, log)
+
+	router := handler.New(service.New(storage), pinger, cfg.Handler, log)
+	server := &http.Server{
+		Addr:              cfg.HTTP.RunAddr,
+		Handler:           middleware.RequestLogger(log)(router),
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 	log.Info("Starting server", zap.String("address", cfg.HTTP.RunAddr))
-	return http.ListenAndServe(cfg.HTTP.RunAddr, middleware.RequestLogger(log)(router))
+	serverErr := make(chan error, 1)
+	go func() {
+		serverErr <- server.ListenAndServe()
+	}()
+
+	select {
+	case err := <-serverErr:
+		return err
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			_ = server.Close()
+			return fmt.Errorf("shut down HTTP server: %w", err)
+		}
+		return nil
+	}
 }

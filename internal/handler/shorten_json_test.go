@@ -5,10 +5,12 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -35,11 +37,11 @@ func TestHandler_ShortenJSON(t *testing.T) {
 		{"extra_fields_and_whitespace", " {\"url\":\"https://example.com/search?q=go&lang=en\",\"extra\":true} \n\t", "application/json", "http://localhost:8080", "http://localhost:8080/abc123"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			stub := &serviceStub{id: "abc123"}
+			stub := &serviceStub{id: "abc123", created: true}
 			r := httptest.NewRequest(http.MethodPost, "/api/shorten", strings.NewReader(tt.body))
 			r.Header.Set("Content-Type", tt.contentType)
 			w := httptest.NewRecorder()
-			handler.New(stub, config.HandlerConfig{BaseURL: tt.baseURL}, zap.NewNop()).ServeHTTP(w, r)
+			handler.New(stub, nil, config.HandlerConfig{BaseURL: tt.baseURL}, zap.NewNop()).ServeHTTP(w, r)
 
 			require.Equal(t, http.StatusCreated, w.Code)
 			assert.Equal(t, "application/json", w.Header().Get("Content-Type"))
@@ -69,7 +71,7 @@ func TestHandler_InvalidShortenJSON(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPost, "/api/shorten", strings.NewReader(tt.body))
 			r.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
-			handler.New(stub, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, r)
+			handler.New(stub, nil, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, r)
 			assertBadRequest(t, w)
 			assert.Empty(t, stub.saved)
 		})
@@ -83,7 +85,7 @@ func TestHandler_ShortenJSONContentType(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPost, "/api/shorten", strings.NewReader(`{"url":"https://example.com"}`))
 			r.Header.Set("Content-Type", contentType)
 			w := httptest.NewRecorder()
-			handler.New(stub, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, r)
+			handler.New(stub, nil, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, r)
 			assertBadRequest(t, w)
 			assert.Empty(t, stub.saved)
 		})
@@ -96,7 +98,7 @@ func TestHandler_ShortenJSONBodyReadError(t *testing.T) {
 	r.Header.Set("Content-Type", "application/json")
 	r.Body = failingBody{}
 	w := httptest.NewRecorder()
-	handler.New(stub, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, r)
+	handler.New(stub, nil, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, r)
 	assertBadRequest(t, w)
 	assert.Empty(t, stub.saved)
 }
@@ -138,8 +140,8 @@ func TestHandler_RequestBodyLimit(t *testing.T) {
 						r.Header.Set("Content-Encoding", encoding)
 					}
 					w := httptest.NewRecorder()
-					stub := &serviceStub{id: "abc123", original: originalURL, found: true}
-					handler.New(stub, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, r)
+					stub := &serviceStub{id: "abc123", created: true, original: originalURL, found: true}
+					handler.New(stub, nil, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, r)
 
 					assert.Equal(t, size.status, w.Code)
 					if size.status == http.StatusCreated {
@@ -175,7 +177,7 @@ func TestHandler_ShortenJSONServiceError(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPost, "/api/shorten", strings.NewReader(`{"url":"invalid"}`))
 			r.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
-			handler.New(stub, config.HandlerConfig{}, zap.New(core)).ServeHTTP(w, r)
+			handler.New(stub, nil, config.HandlerConfig{}, zap.New(core)).ServeHTTP(w, r)
 			assert.Equal(t, tt.status, w.Code)
 			assert.Equal(t, []string{"invalid"}, stub.saved)
 			require.Equal(t, tt.logCount, logs.Len())
@@ -205,7 +207,7 @@ func TestHandler_ShortenJSONWriteError(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/api/shorten", strings.NewReader(`{"url":"https://example.com"}`))
 	r.Header.Set("Content-Type", "application/json")
 	w := &jsonFailingWriter{ResponseRecorder: httptest.NewRecorder()}
-	handler.New(&serviceStub{id: "abc123"}, config.HandlerConfig{}, zap.New(core)).ServeHTTP(w, r)
+	handler.New(&serviceStub{id: "abc123", created: true}, nil, config.HandlerConfig{}, zap.New(core)).ServeHTTP(w, r)
 	assert.Equal(t, []int{http.StatusCreated}, w.statuses)
 	require.Equal(t, 1, logs.Len())
 	assert.Equal(t, "response write failure", logs.All()[0].ContextMap()["error"])
@@ -234,7 +236,7 @@ func TestHandler_ShortenJSONRedirect(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			core, logs := observer.New(zapcore.InfoLevel)
 			log := zap.New(core)
-			h := middleware.RequestLogger(log)(handler.New(service.New(repository.NewMemoryStorage()), config.HandlerConfig{BaseURL: "https://short.example"}, log))
+			h := middleware.RequestLogger(log)(handler.New(service.New(repository.NewMemoryStorage()), nil, config.HandlerConfig{BaseURL: "https://short.example"}, log))
 			requestBody := body
 			if tt.contentEncoding != "" {
 				requestBody = compressed
@@ -309,7 +311,7 @@ func TestHandler_ShortenJSONInvalidContentEncoding(t *testing.T) {
 			r.Header.Set("Content-Encoding", tt.encoding)
 			r.Header.Set("Accept-Encoding", "gzip")
 			w := httptest.NewRecorder()
-			handler.New(stub, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, r)
+			handler.New(stub, nil, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, r)
 
 			assert.Equal(t, tt.status, w.Code)
 			assert.Empty(t, w.Header().Get("Content-Encoding"))
@@ -332,7 +334,7 @@ func gzipBody(t *testing.T, body []byte) []byte {
 }
 
 func TestHandler_ShortenJSONInvalidURL(t *testing.T) {
-	h := handler.New(service.New(repository.NewMemoryStorage()), config.HandlerConfig{}, zap.NewNop())
+	h := handler.New(service.New(repository.NewMemoryStorage()), nil, config.HandlerConfig{}, zap.NewNop())
 	r := httptest.NewRequest(http.MethodPost, "/api/shorten", strings.NewReader(`{"url":"invalid"}`))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -345,9 +347,164 @@ func TestHandler_ShortenJSONInvalidMethod(t *testing.T) {
 		t.Run(method, func(t *testing.T) {
 			stub := &serviceStub{}
 			w := httptest.NewRecorder()
-			handler.New(stub, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, httptest.NewRequest(method, "/api/shorten", nil))
+			handler.New(stub, nil, config.HandlerConfig{}, zap.NewNop()).ServeHTTP(w, httptest.NewRequest(method, "/api/shorten", nil))
 			assertBadRequest(t, w)
 			assert.Empty(t, stub.saved)
+		})
+	}
+}
+
+func TestHandler_ShortenDuplicates(t *testing.T) {
+	file, err := repository.NewFileStorage(filepath.Join(t.TempDir(), "urls.json"))
+	require.NoError(t, err)
+	for _, backend := range []struct {
+		name    string
+		storage service.Storage
+	}{
+		{"memory", repository.NewMemoryStorage()},
+		{"file", file},
+	} {
+		t.Run(backend.name, func(t *testing.T) {
+			const baseURL = "https://short.example"
+			const oldURL = "https://example.com/old"
+			const jsonURL = "https://example.com/json"
+			const newURL = "https://example.com/new"
+			h := handler.New(service.New(backend.storage), nil, config.HandlerConfig{BaseURL: baseURL}, zap.NewNop())
+			post := func(path, contentType, body string) *httptest.ResponseRecorder {
+				r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+				r.Header.Set("Content-Type", contentType)
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, r)
+				return w
+			}
+
+			created := post("/", "text/plain", oldURL)
+			require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
+			oldShortURL := created.Body.String()
+			require.NotEmpty(t, oldShortURL)
+			conflict := post("/api/shorten", "application/json", fmt.Sprintf(`{"url":%q}`, oldURL))
+			require.Equal(t, http.StatusConflict, conflict.Code, conflict.Body.String())
+			require.JSONEq(t, fmt.Sprintf(`{"result":%q}`, oldShortURL), conflict.Body.String())
+
+			created = post("/api/shorten", "application/json", fmt.Sprintf(`{"url":%q}`, jsonURL))
+			require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
+			var result struct {
+				ShortURL string `json:"result"`
+			}
+			require.NoError(t, json.Unmarshal(created.Body.Bytes(), &result))
+			require.NotEmpty(t, result.ShortURL)
+			conflict = post("/", "text/plain", jsonURL)
+			require.Equal(t, http.StatusConflict, conflict.Code, conflict.Body.String())
+			require.Equal(t, result.ShortURL, conflict.Body.String())
+
+			batch := post("/api/shorten/batch", "application/json", fmt.Sprintf(`[
+				{"correlation_id":"3","original_url":%q},
+				{"correlation_id":"1","original_url":%q},
+				{"correlation_id":"2","original_url":%q}
+			]`, newURL, oldURL, newURL))
+			require.Equal(t, http.StatusCreated, batch.Code, batch.Body.String())
+			type batchItem struct {
+				CorrelationID string `json:"correlation_id"`
+				ShortURL      string `json:"short_url"`
+			}
+			var items []batchItem
+			require.NoError(t, json.Unmarshal(batch.Body.Bytes(), &items))
+			require.Len(t, items, 3)
+			newShortURL := items[0].ShortURL
+			require.NotEmpty(t, newShortURL)
+			require.NotEqual(t, oldShortURL, newShortURL)
+			require.Equal(t, []batchItem{{"3", newShortURL}, {"1", oldShortURL}, {"2", newShortURL}}, items)
+
+			conflict = post("/", "text/plain", newURL)
+			require.Equal(t, http.StatusConflict, conflict.Code, conflict.Body.String())
+			require.Equal(t, newShortURL, conflict.Body.String())
+		})
+	}
+}
+
+func TestHandler_ShortenBatchRedirects(t *testing.T) {
+	file, err := repository.NewFileStorage(filepath.Join(t.TempDir(), "urls.json"))
+	require.NoError(t, err)
+	for _, backend := range []struct {
+		name    string
+		storage service.Storage
+	}{
+		{"memory", repository.NewMemoryStorage()},
+		{"file", file},
+	} {
+		t.Run(backend.name, func(t *testing.T) {
+			const baseURL = "https://short.example"
+			h := handler.New(service.New(backend.storage), nil, config.HandlerConfig{BaseURL: baseURL}, zap.NewNop())
+
+			for i := range 8 {
+				t.Run(fmt.Sprint(i), func(t *testing.T) {
+					t.Parallel()
+					firstURL := fmt.Sprintf("https://example.com/articles/%d", i)
+					secondURL := fmt.Sprintf("https://example.com/courses/%d?topic=go&lesson=12", i)
+					body := fmt.Appendf(nil, `[{"correlation_id":"link-2","original_url":%q},{"correlation_id":"link-1","original_url":%q}]`, firstURL, secondURL)
+					useGzip := i%2 == 1
+					if useGzip {
+						body = gzipBody(t, body)
+					}
+
+					r := httptest.NewRequest(http.MethodPost, "/api/shorten/batch", bytes.NewReader(body))
+					r.Header.Set("Content-Type", "application/json; charset=utf-8")
+					if useGzip {
+						r.Header.Set("Content-Encoding", "gzip")
+						r.Header.Set("Accept-Encoding", "gzip")
+					}
+					w := httptest.NewRecorder()
+					h.ServeHTTP(w, r)
+					require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+					require.Equal(t, "application/json", w.Header().Get("Content-Type"))
+					var reader io.Reader = w.Body
+					if useGzip {
+						require.Equal(t, "gzip", w.Header().Get("Content-Encoding"))
+						zr, err := gzip.NewReader(reader)
+						require.NoError(t, err)
+						defer zr.Close()
+						reader = zr
+					}
+					var response []struct {
+						CorrelationID string `json:"correlation_id"`
+						ShortURL      string `json:"short_url"`
+					}
+					require.NoError(t, json.NewDecoder(reader).Decode(&response))
+					require.Len(t, response, 2)
+					require.Equal(t, "link-2", response[0].CorrelationID)
+					require.Equal(t, "link-1", response[1].CorrelationID)
+					require.NotEqual(t, response[0].ShortURL, response[1].ShortURL)
+					for i, originalURL := range []string{firstURL, secondURL} {
+						path, ok := strings.CutPrefix(response[i].ShortURL, baseURL)
+						require.True(t, ok)
+						redirect := httptest.NewRecorder()
+						h.ServeHTTP(redirect, httptest.NewRequest(http.MethodGet, path, nil))
+						require.Equal(t, http.StatusTemporaryRedirect, redirect.Code)
+						require.Equal(t, originalURL, redirect.Header().Get("Location"))
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestHandler_ShortenBatchInvalidRequest(t *testing.T) {
+	h := handler.New(service.New(repository.NewMemoryStorage()), nil, config.HandlerConfig{}, zap.NewNop())
+	for _, tt := range []struct{ name, body string }{
+		{"empty_batch", `[]`},
+		{"null_batch", `null`},
+		{"null_item", `[null]`},
+		{"missing_correlation_id", `[{"original_url":"https://example.com"}]`},
+		{"non_string_correlation_id", `[{"correlation_id":1,"original_url":"https://example.com"}]`},
+		{"invalid_url", `[{"correlation_id":"one","original_url":"https://example.com"},{"correlation_id":"two","original_url":"/relative"}]`},
+		{"second_json_value", `[{"correlation_id":"one","original_url":"https://example.com"}] {}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "/api/shorten/batch", strings.NewReader(tt.body))
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			assertBadRequest(t, w)
 		})
 	}
 }
