@@ -1,6 +1,10 @@
 package handler
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/ya-lobur/go-url-shortener/internal/middleware"
+)
 
 type shortenBatchRequestItem struct {
 	CorrelationID string `json:"correlation_id"`
@@ -31,7 +35,7 @@ func (h *Handler) shortenBatch(w http.ResponseWriter, r *http.Request) {
 		originalURLs[i] = item.OriginalURL
 	}
 
-	ids, err := h.service.ShortenBatch(r.Context(), originalURLs)
+	ids, err := h.service.ShortenBatch(r.Context(), middleware.SessionFromContext(r.Context()).UserID, originalURLs)
 	if err != nil {
 		h.writeShortenError(w, err)
 		return

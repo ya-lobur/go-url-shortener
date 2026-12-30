@@ -4,6 +4,7 @@ package model
 type URLMapping struct {
 	ID          string
 	OriginalURL string
+	UserID      string
 }
 
 // URLAlreadyExistsError carries the short ID already assigned to an original URL.

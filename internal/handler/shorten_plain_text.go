@@ -6,6 +6,8 @@ import (
 	"net/http"
 
 	"go.uber.org/zap"
+
+	"github.com/ya-lobur/go-url-shortener/internal/middleware"
 )
 
 func (h *Handler) shortenPlainText(w http.ResponseWriter, r *http.Request) {
@@ -21,7 +23,7 @@ func (h *Handler) shortenPlainText(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, created, err := h.service.Shorten(r.Context(), string(body))
+	id, created, err := h.service.Shorten(r.Context(), middleware.SessionFromContext(r.Context()).UserID, string(body))
 	if err != nil {
 		h.writeShortenError(w, err)
 		return

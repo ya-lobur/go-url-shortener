@@ -19,15 +19,17 @@ var errIDAttemptsExhausted = errors.New("URL identifier generation attempts exha
 
 // Storage stores URL mappings by short ID.
 type Storage interface {
-	// Save atomically inserts a mapping and returns false, nil if the ID is occupied.
-	// A duplicate original URL is reported as a *model.URLAlreadyExistsError.
-	Save(ctx context.Context, id, originalURL string) (bool, error)
-	// SaveBatch stores the mappings atomically and returns their IDs in input order with ok set to true.
+	// Save atomically stores the mapping or links the user to an existing original URL.
+	// An existing original URL is reported as a *model.URLAlreadyExistsError.
+	// An occupied candidate ID for a new URL returns false, nil.
+	Save(ctx context.Context, mapping model.URLMapping) (bool, error)
+	// SaveBatch stores mappings and user associations atomically and returns IDs in input order.
 	// Repeated original URLs share the previously stored or first newly assigned ID.
 	// An ID collision leaves storage unchanged and returns nil, false, nil.
 	SaveBatch(ctx context.Context, mappings []model.URLMapping) (ids []string, ok bool, err error)
 	// Get returns an empty string, false, and nil if the ID does not exist.
 	Get(ctx context.Context, id string) (string, bool, error)
+	ListUserURLs(ctx context.Context, userID string) ([]model.URLMapping, error)
 }
 
 const (
@@ -59,7 +61,7 @@ func randomID() (string, error) {
 }
 
 // Shorten returns the stored ID and whether a new short link was created.
-func (s *Service) Shorten(ctx context.Context, originalURL string) (string, bool, error) {
+func (s *Service) Shorten(ctx context.Context, userID, originalURL string) (string, bool, error) {
 	if !validURL(originalURL) {
 		return "", false, ErrInvalidURL
 	}
@@ -68,7 +70,7 @@ func (s *Service) Shorten(ctx context.Context, originalURL string) (string, bool
 		if err != nil {
 			return "", false, fmt.Errorf("generate URL identifier: %w", err)
 		}
-		saved, err := s.storage.Save(ctx, id, originalURL)
+		saved, err := s.storage.Save(ctx, model.URLMapping{ID: id, OriginalURL: originalURL, UserID: userID})
 		if err != nil {
 			if conflict, ok := errors.AsType[*model.URLAlreadyExistsError](err); ok {
 				return conflict.ID, false, nil
@@ -83,7 +85,7 @@ func (s *Service) Shorten(ctx context.Context, originalURL string) (string, bool
 }
 
 // ShortenBatch returns short identifiers in the same order as the input URLs.
-func (s *Service) ShortenBatch(ctx context.Context, originalURLs []string) ([]string, error) {
+func (s *Service) ShortenBatch(ctx context.Context, userID string, originalURLs []string) ([]string, error) {
 	if len(originalURLs) == 0 {
 		return nil, nil
 	}
@@ -93,7 +95,7 @@ func (s *Service) ShortenBatch(ctx context.Context, originalURLs []string) ([]st
 		if !validURL(originalURL) {
 			return nil, ErrInvalidURL
 		}
-		mappings[i].OriginalURL = originalURL
+		mappings[i] = model.URLMapping{OriginalURL: originalURL, UserID: userID}
 	}
 
 	for range maxIDAttempts {
@@ -129,4 +131,8 @@ func validURL(originalURL string) bool {
 
 func (s *Service) Resolve(ctx context.Context, id string) (string, bool, error) {
 	return s.storage.Get(ctx, id)
+}
+
+func (s *Service) ListUserURLs(ctx context.Context, userID string) ([]model.URLMapping, error) {
+	return s.storage.ListUserURLs(ctx, userID)
 }
