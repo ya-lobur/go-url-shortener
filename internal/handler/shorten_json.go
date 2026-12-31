@@ -9,6 +9,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/ya-lobur/go-url-shortener/internal/middleware"
 	"github.com/ya-lobur/go-url-shortener/internal/service"
 )
 
@@ -31,7 +32,7 @@ func (h *Handler) shortenJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, created, err := h.service.Shorten(r.Context(), request.URL)
+	id, created, err := h.service.Shorten(r.Context(), middleware.SessionFromContext(r.Context()).UserID, request.URL)
 	if err != nil {
 		h.writeShortenError(w, err)
 		return
@@ -75,13 +76,13 @@ func (h *Handler) writeShortenError(w http.ResponseWriter, err error) {
 func (h *Handler) writeJSONResponse(w http.ResponseWriter, status int, response any) {
 	body, err := json.Marshal(response)
 	if err != nil {
-		h.logger.Info("Failed to encode shortened URL", zap.Error(err))
+		h.logger.Info("Failed to encode JSON response", zap.Error(err))
 		http.Error(w, "cannot encode response", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if _, err := w.Write(body); err != nil {
-		h.logger.Info("Failed to write shortened URL", zap.Error(err))
+		h.logger.Info("Failed to write JSON response", zap.Error(err))
 	}
 }

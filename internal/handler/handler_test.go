@@ -3,6 +3,7 @@ package handler_test
 import (
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -21,8 +22,99 @@ import (
 	"github.com/ya-lobur/go-url-shortener/internal/config"
 	"github.com/ya-lobur/go-url-shortener/internal/handler"
 	"github.com/ya-lobur/go-url-shortener/internal/middleware"
+	"github.com/ya-lobur/go-url-shortener/internal/model"
+	"github.com/ya-lobur/go-url-shortener/internal/repository"
 	"github.com/ya-lobur/go-url-shortener/internal/service"
 )
+
+func TestHandler_UserURLs(t *testing.T) {
+	const baseURL = "http://localhost:8080"
+	router := handler.New(service.New(repository.NewMemoryStorage()), nil, config.HandlerConfig{BaseURL: baseURL}, zap.NewNop())
+
+	request := func(method, path, contentType, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	const listPath = "/api/user/urls"
+	original := "https://example.com/plain"
+	first := request(http.MethodPost, "/", "text/plain", original, nil)
+	require.Equal(t, http.StatusCreated, first.Code)
+	firstCookies := first.Result().Cookies()
+	require.Len(t, firstCookies, 1)
+	owner := firstCookies[0]
+	require.NotEmpty(t, owner.Value)
+	assert.True(t, owner.HttpOnly)
+	assert.Equal(t, "/", owner.Path)
+
+	jsonResponse := request(http.MethodPost, "/api/shorten", "application/json", `{"url":"https://example.com/json"}`, owner)
+	require.Equal(t, http.StatusCreated, jsonResponse.Code)
+	assert.Empty(t, jsonResponse.Result().Cookies())
+	var shortened struct {
+		Result string `json:"result"`
+	}
+	require.NoError(t, json.Unmarshal(jsonResponse.Body.Bytes(), &shortened))
+
+	batch := request(http.MethodPost, "/api/shorten/batch", "application/json",
+		`[{"correlation_id":"a","original_url":"https://example.com/batch"}]`, owner)
+	require.Equal(t, http.StatusCreated, batch.Code)
+	var shortenedBatch []struct {
+		ShortURL string `json:"short_url"`
+	}
+	require.NoError(t, json.Unmarshal(batch.Body.Bytes(), &shortenedBatch))
+	require.Len(t, shortenedBatch, 1)
+
+	empty := request(http.MethodGet, listPath, "", "", nil)
+	require.Equal(t, http.StatusNoContent, empty.Code)
+	assert.Empty(t, empty.Body.String())
+	emptyCookies := empty.Result().Cookies()
+	require.Len(t, emptyCookies, 1)
+	other := emptyCookies[0]
+	assert.NotEqual(t, owner.Value, other.Value)
+	duplicate := request(http.MethodPost, "/", "text/plain", original, other)
+	require.Equal(t, http.StatusConflict, duplicate.Code)
+	assert.Equal(t, first.Body.String(), duplicate.Body.String())
+	duplicateBatch := request(http.MethodPost, "/api/shorten/batch", "application/json",
+		`[{"correlation_id":"b","original_url":"https://example.com/batch"},{"correlation_id":"c","original_url":"https://example.com/batch"}]`, other)
+	require.Equal(t, http.StatusCreated, duplicateBatch.Code)
+	otherList := request(http.MethodGet, listPath, "", "", other)
+	require.Equal(t, http.StatusOK, otherList.Code)
+	var otherURLs []map[string]string
+	require.NoError(t, json.Unmarshal(otherList.Body.Bytes(), &otherURLs))
+	assert.ElementsMatch(t, []map[string]string{
+		{"short_url": first.Body.String(), "original_url": original},
+		{"short_url": shortenedBatch[0].ShortURL, "original_url": "https://example.com/batch"},
+	}, otherURLs)
+
+	list := request(http.MethodGet, listPath, "", "", owner)
+	require.Equal(t, http.StatusOK, list.Code)
+	assert.Equal(t, "application/json", list.Header().Get("Content-Type"))
+	var urls []map[string]string
+	require.NoError(t, json.Unmarshal(list.Body.Bytes(), &urls))
+	assert.ElementsMatch(t, []map[string]string{
+		{"short_url": first.Body.String(), "original_url": original},
+		{"short_url": shortened.Result, "original_url": "https://example.com/json"},
+		{"short_url": shortenedBatch[0].ShortURL, "original_url": "https://example.com/batch"},
+	}, urls)
+
+	tampered := []byte(owner.Value)
+	tampered[0] ^= 1 // Change the user ID while keeping the original HMAC.
+	for _, value := range []string{"", "invalid", string(tampered)} {
+		rejected := request(http.MethodGet, listPath, "", "", &http.Cookie{Name: owner.Name, Value: value})
+		require.Equal(t, http.StatusUnauthorized, rejected.Code)
+		replacements := rejected.Result().Cookies()
+		require.Len(t, replacements, 1)
+		assert.NotEqual(t, owner.Value, replacements[0].Value)
+		require.Equal(t, http.StatusNoContent, request(http.MethodGet, listPath, "", "", replacements[0]).Code)
+	}
+}
 
 func TestGzipMiddlewareHTML(t *testing.T) {
 	const html = "<html><body>Hello, Go!</body></html>"
@@ -130,12 +222,12 @@ type serviceStub struct {
 	lookedUp []string
 }
 
-func (s *serviceStub) Shorten(_ context.Context, original string) (string, bool, error) {
+func (s *serviceStub) Shorten(_ context.Context, _ string, original string) (string, bool, error) {
 	s.saved = append(s.saved, original)
 	return s.id, s.created, s.err
 }
 
-func (s *serviceStub) ShortenBatch(_ context.Context, originalURLs []string) ([]string, error) {
+func (s *serviceStub) ShortenBatch(_ context.Context, _ string, originalURLs []string) ([]string, error) {
 	s.saved = append(s.saved, originalURLs...)
 	ids := make([]string, len(originalURLs))
 	for i := range ids {
@@ -147,6 +239,10 @@ func (s *serviceStub) ShortenBatch(_ context.Context, originalURLs []string) ([]
 func (s *serviceStub) Resolve(_ context.Context, id string) (string, bool, error) {
 	s.lookedUp = append(s.lookedUp, id)
 	return s.original, s.found, s.err
+}
+
+func (s *serviceStub) ListUserURLs(context.Context, string) ([]model.URLMapping, error) {
+	return nil, s.err
 }
 
 func TestHandler_Shorten(t *testing.T) {

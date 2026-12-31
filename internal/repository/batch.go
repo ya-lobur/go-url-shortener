@@ -4,7 +4,7 @@ import "github.com/ya-lobur/go-url-shortener/internal/model"
 
 // planBatch resolves every input position and selects only mappings that need to be stored.
 // A short ID collision among the new mappings returns ok set to false.
-func planBatch(urls, idsByOriginal map[string]string, mappings []model.URLMapping) ([]string, []model.URLMapping, bool) {
+func planBatch[T any](urls map[string]T, idsByOriginal map[string]string, mappings []model.URLMapping) ([]string, []model.URLMapping, bool) {
 	ids := make([]string, len(mappings))
 	var newMappings []model.URLMapping
 	newIDsByOriginal := make(map[string]string)

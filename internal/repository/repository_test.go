@@ -13,10 +13,10 @@ import (
 
 func TestSaveDoesNotOverwrite(t *testing.T) {
 	s := repository.NewMemoryStorage()
-	saved, err := s.Save(t.Context(), "id", "https://first.example/")
+	saved, err := s.Save(t.Context(), model.URLMapping{ID: "id", OriginalURL: "https://first.example/"})
 	require.NoError(t, err)
 	require.True(t, saved)
-	saved, err = s.Save(t.Context(), "id", "https://second.example/")
+	saved, err = s.Save(t.Context(), model.URLMapping{ID: "id", OriginalURL: "https://second.example/"})
 	require.NoError(t, err)
 	require.False(t, saved)
 	original, found, err := s.Get(t.Context(), "id")
@@ -28,7 +28,7 @@ func TestSaveDoesNotOverwrite(t *testing.T) {
 func TestFileStorageRestoresAndExtendsSnapshot(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "storage.json")
 	const firstURL = "https://first.example/"
-	initial := `[{"uuid":"1","short_url":"first","original_url":"https://first.example/"}]`
+	initial := `[{"uuid":"1","short_url":"first","original_url":"https://first.example/","user_id":"legacy-user"}]`
 	require.NoError(t, os.WriteFile(path, []byte(initial), 0o600))
 
 	storage, err := repository.NewFileStorage(path)
@@ -42,12 +42,20 @@ func TestFileStorageRestoresAndExtendsSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, initial, string(unchanged))
 
-	saved, err := storage.Save(t.Context(), "first", "https://another.example/")
+	saved, err := storage.Save(t.Context(), model.URLMapping{ID: "first", OriginalURL: "https://another.example/"})
 	require.NoError(t, err)
 	require.False(t, saved)
-	saved, err = storage.Save(t.Context(), "second", "https://second.example/")
+	owned := model.URLMapping{ID: "second", OriginalURL: "https://second.example/", UserID: "owner"}
+	saved, err = storage.Save(t.Context(), owned)
 	require.NoError(t, err)
 	require.True(t, saved)
+	ids, ok, err = storage.SaveBatch(t.Context(), []model.URLMapping{
+		{ID: "candidate", OriginalURL: owned.OriginalURL, UserID: "second-user"},
+		{ID: "candidate", OriginalURL: firstURL, UserID: "second-user"},
+	})
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, []string{"second", "first"}, ids)
 
 	restored, err := repository.NewFileStorage(path)
 	require.NoError(t, err)
@@ -59,7 +67,22 @@ func TestFileStorageRestoresAndExtendsSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, "https://second.example/", original)
-	saved, err = restored.Save(t.Context(), "unused", firstURL)
+	urls, err := restored.ListUserURLs(t.Context(), "owner")
+	require.NoError(t, err)
+	require.Equal(t, []model.URLMapping{owned}, urls)
+	urls, err = restored.ListUserURLs(t.Context(), "second-user")
+	require.NoError(t, err)
+	require.Equal(t, []model.URLMapping{
+		{ID: "first", OriginalURL: firstURL, UserID: "second-user"},
+		{ID: "second", OriginalURL: owned.OriginalURL, UserID: "second-user"},
+	}, urls)
+	urls, err = restored.ListUserURLs(t.Context(), "legacy-user")
+	require.NoError(t, err)
+	require.Equal(t, []model.URLMapping{{ID: "first", OriginalURL: firstURL, UserID: "legacy-user"}}, urls)
+	urls, err = restored.ListUserURLs(t.Context(), "")
+	require.NoError(t, err)
+	require.Empty(t, urls)
+	saved, err = restored.Save(t.Context(), model.URLMapping{ID: "unused", OriginalURL: firstURL})
 	require.False(t, saved)
 	var conflict *model.URLAlreadyExistsError
 	require.ErrorAs(t, err, &conflict)
@@ -111,7 +134,7 @@ func TestSaveBatchReusesIDsAndRejectsCollisions(t *testing.T) {
 			const oldURL = "https://old.example/"
 			first := model.URLMapping{ID: "first", OriginalURL: "https://first.example/"}
 			second := model.URLMapping{ID: "second", OriginalURL: "https://second.example/"}
-			saved, err := backend.storage.Save(t.Context(), "occupied", oldURL)
+			saved, err := backend.storage.Save(t.Context(), model.URLMapping{ID: "occupied", OriginalURL: oldURL})
 			require.NoError(t, err)
 			require.True(t, saved)
 
@@ -185,7 +208,7 @@ func TestFileStorageRejectsInvalidRecords(t *testing.T) {
 		{"id", ""},
 		{"id", "https://example.com/\xff"},
 	} {
-		saved, err := storage.Save(t.Context(), record.id, record.url)
+		saved, err := storage.Save(t.Context(), model.URLMapping{ID: record.id, OriginalURL: record.url})
 		require.Error(t, err)
 		require.False(t, saved)
 	}
